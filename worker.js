@@ -1,37 +1,46 @@
 
 const API_BASE = "https://api.pr.social/api/v1";
 
-async function getOneTask() {
+async function apiGet(endpoint) {
   const token = process.env.PR_SOCIAL_API_TOKEN;
 
   if (!token) {
     throw new Error("مفتاح API غير موجود");
   }
 
-  const url = new URL(`${API_BASE}/getOrders`);
+  const url = new URL(`${API_BASE}/${endpoint}`);
   url.searchParams.set("api_token", token);
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      service_id: 2,
-      count: 1
-    })
-  });
-
+  const response = await fetch(url);
   const data = await response.json();
 
   if (!response.ok || data.error) {
-    throw new Error(data.error || `خطأ HTTP: ${response.status}`);
+    throw new Error(data.error || `HTTP ${response.status}`);
   }
 
-  console.log("نتيجة طلب المهمة:");
-  console.log(JSON.stringify(data, null, 2));
+  return data;
 }
 
-getOneTask().catch(error => {
-  console.error("حدث خطأ:", error.message);
+async function main() {
+  console.log("بدء فحص PR.SOCIAL");
+
+  // فحص الخدمات دون سحب أي مهمة
+  const servicesData = await apiGet("services");
+
+  console.log("\nالخدمات المتاحة:");
+  console.log(JSON.stringify(servicesData, null, 2));
+
+  // فحص الحسابات دون تنفيذ أي تفاعل
+  const accountsData = await apiGet("accounts");
+
+  console.log("\nالحسابات المرتبطة:");
+  console.log(JSON.stringify(accountsData, null, 2));
+
+  console.log("\nانتهى الفحص بنجاح.");
+}
+
+main().catch(error => {
+  console.error("خطأ:", error.message);
+  process.exitCode = 1;
 });
+
