@@ -1,17 +1,17 @@
 
-
 const API_BASE = "https://api.pr.social/api/v1";
 
-async function apiRequest(endpoint) {
+async function apiRequest(endpoint, method = "GET", body = null) {
   const token = process.env.PR_SOCIAL_API_TOKEN;
 
-  if (!token) {
-    throw new Error("مفتاح PR.SOCIAL غير موجود");
-  }
+  if (!token) throw new Error("مفتاح الاتصال غير موجود");
 
-  const url = `${API_BASE}/${endpoint}?api_token=${encodeURIComponent(token)}`;
+  const response = await fetch(`${API_BASE}/${endpoint}?api_token=${encodeURIComponent(token)}`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined
+  });
 
-  const response = await fetch(url);
   const data = await response.json();
 
   if (!response.ok || data.error) {
@@ -22,54 +22,24 @@ async function apiRequest(endpoint) {
 }
 
 async function main() {
-  console.log("================================");
-  console.log("تشغيل بوت متابعة PR.SOCIAL");
-  console.log("================================");
+  console.log("بدء فحص خدمات PR.SOCIAL");
 
-  // 1. فحص الخدمات
-  console.log("\n1- فحص الخدمات");
+  const services = await apiRequest("services");
+  console.log("تم الاتصال بنجاح.");
 
-  const servicesData = await apiRequest("services");
-  const services = servicesData.services || [];
+  console.log("طلب مهمة إعجاب واحدة من الخدمة رقم 2");
 
-  console.log("عدد الخدمات:", services.length);
+  const result = await apiRequest("getOrders", "POST", {
+    service_id: 2,
+    count: 1
+  });
 
-  for (const service of services) {
-    console.log({
-      id: service.service_id,
-      name: service.name,
-      available: service.available,
-      reward: service.reward
-    });
-  }
-
-  // 2. فحص الحسابات المرتبطة
-  console.log("\n2- فحص الحسابات");
-
-  const accountsData = await apiRequest("accounts");
-  const accounts = accountsData.accounts || [];
-
-  console.log("عدد الحسابات:", accounts.length);
-
-  for (const account of accounts) {
-    console.log({
-      username: account.username,
-      status: account.status,
-      check_status: account.check_status
-    });
-  }
-
-  // 3. ملخص الفحص
-  console.log("\n================================");
-  console.log("اكتمل الفحص بنجاح");
-  console.log("عدد الخدمات:", services.length);
-  console.log("عدد الحسابات:", accounts.length);
-  console.log("لم يتم سحب أي مهام");
-  console.log("================================");
+  console.log("نتيجة طلب المهمة:");
+  console.log(JSON.stringify(result, null, 2));
 }
 
 main().catch(error => {
-  console.error("فشل التشغيل:", error.message);
+  console.error("خطأ:", error.message);
   process.exitCode = 1;
 });
 
