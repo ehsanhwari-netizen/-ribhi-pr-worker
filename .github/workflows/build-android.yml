@@ -17,23 +17,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check Android project
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract Android project
         run: |
           unzip -o RibhiPRWorker-Android-Build-Package.zip -d build-project
-          find build-project -name gradlew -type f
-          if ! find build-project -name gradlew -type f | grep -q .; then
-            echo "ERROR: Android Gradle project is missing from ZIP"
+          PROJECT_DIR="$(find build-project -name settings.gradle.kts -type f | head -1 | xargs dirname)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: settings.gradle.kts not found"
             exit 1
           fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Build APK
         run: |
-          cd "$(dirname "$(find build-project -name gradlew -type f | head -1)")"
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          cd "$PROJECT_DIR"
+          gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RIBHI-PR-WORKER-APK
           path: build-project/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
