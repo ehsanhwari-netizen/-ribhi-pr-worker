@@ -3,64 +3,73 @@ const API_BASE = "https://api.pr.social/api/v1";
 const TARGET_ACCOUNT = "delaro4444";
 const SERVICE_ID = 2;
 
-async function apiRequest(endpoint, method = "GET", body = null, params = {}) {
-  const token = process.env.PR_SOCIAL_API_TOKEN;
-  if (!token) throw new Error("مفتاح الاتصال غير موجود");
-
-  const url = new URL(`${API_BASE}/${endpoint}`);
-  url.searchParams.set("api_token", token);
-
-  for (const [key, value] of Object.entries(params)) {
-    url.searchParams.set(key, value);
-  }
-
-  const response = await fetch(url, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined
-  });
-
-  const data = await response.json();
-
-  if (!response.ok || data.error) {
-    throw new Error(JSON.stringify(data));
-  }
-
-  return data;
-}
-
 async function main() {
-  console.log("بدء تشغيل PR.SOCIAL Worker");
+  const token = process.env.PR_SOCIAL_API_TOKEN;
+
+  if (!token) {
+    throw new Error("مفتاح API غير موجود");
+  }
+
+  console.log("بدء تشغيل PR.SOCIAL");
   console.log("الحساب المستهدف:", TARGET_ACCOUNT);
 
-  const services = await apiRequest("services");
+  const params = new URLSearchParams({
+    api_token: token
+  });
+
+  const servicesResponse = await fetch(
+    `${API_BASE}/services?${params}`
+  );
+
+  const services = await servicesResponse.json();
+
+  if (!servicesResponse.ok || services.error) {
+    throw new Error(JSON.stringify(services));
+  }
 
   const likeService = services.services?.find(
-    s => Number(s.service_id) === SERVICE_ID &&
-         s.platform === "instagram" &&
-         s.action === "like"
+    service => Number(service.service_id) === SERVICE_ID
   );
 
   if (!likeService) {
-    throw new Error("خدمة إعجابات إنستغرام غير متاحة");
+    throw new Error("خدمة الإعجابات رقم 2 غير موجودة");
   }
 
   console.log("تم الاتصال بنجاح");
-  console.log("طلب مهمة إعجاب للحساب المحدد فقط");
+  console.log("طلب إعجاب للحساب:", TARGET_ACCOUNT);
 
-  const result = await apiRequest("getOrder", "GET", null, {
-    service_id: SERVICE_ID,
+  const orderParams = new URLSearchParams({
+    api_token: token,
+    service_id: String(SERVICE_ID),
     account_identity: TARGET_ACCOUNT
   });
 
-  console.log("نتيجة طلب المهمة:");
-  console.log(JSON.stringify(result, null, 2));
+  const orderResponse = await fetch(
+    `${API_BASE}/getOrder?${orderParams}`
+  );
 
-  if (result.response) {
-    console.log("تم استلام مهمة للحساب:", TARGET_ACCOUNT);
-    console.log("رقم المهمة:", result.response.id);
-    console.log("رابط المنشور:", result.response.url);
+  const result = await orderResponse.json();
+
+  if (!orderResponse.ok || result.error) {
+    throw new Error(JSON.stringify(result));
   }
+
+  const order = result.response;
+
+  if (!order) {
+    console.log("لا توجد مهمة متاحة لهذا الحساب حالياً");
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  console.log("تم استلام المهمة");
+  console.log("الحساب:", TARGET_ACCOUNT);
+  console.log("رقم المهمة:", order.id);
+  console.log("رابط المنشور:", order.url);
+  console.log("المكافأة:", order.reward);
+  console.log("المهلة: 600 ثانية");
+
+  console.log("المهمة مستلمة فقط، لم يتم تنفيذ الإعجاب بعد.");
 }
 
 main().catch(error => {
