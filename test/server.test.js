@@ -290,9 +290,11 @@ test('poll respects provider cooldowns and records error codes without tokens', 
     assert.ok(cooldowns.every((c) => c.retry_after_sec > 0 && c.retry_after_sec <= 45));
 
     ctx.upstream.getOrdersError = null;
+    const callsBefore = ctx.upstream.calls.filter((c) => c.path === '/api/v1/getOrders').length;
     const second = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
     assert.equal(second.json.result.polled, 0, 'services in cooldown must not be polled again');
-    assert.ok(!ctx.upstream.calls.some((c) => c.path === '/api/v1/getOrders'));
+    const callsAfter = ctx.upstream.calls.filter((c) => c.path === '/api/v1/getOrders').length;
+    assert.equal(callsAfter, callsBefore, 'no additional getOrders call while services are in cooldown');
   } finally {
     await ctx.close();
   }
