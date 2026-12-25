@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0B1020</color>
+    <color name="bg_soft">#121A33</color>
+    <color name="card">#151F3D</color>
+    <color name="border">#26345F</color>
+    <color name="text">#EEF2FF</color>
+    <color name="muted">#9AA7CC</color>
+    <color name="primary">#4F8CFF</color>
+    <color name="white">#FFFFFF</color>
+    <color name="success">#22C55E</color>
+    <color name="danger">#EF4444</color>
+    <color name="warn">#F59E0B</color>
+    <color name="banner_bg">#7C2D12</color>
+    <color name="banner_text">#FFEDD5</color>
+</resources>
