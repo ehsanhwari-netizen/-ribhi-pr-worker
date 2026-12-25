@@ -1,0 +1,14 @@
+{
+  "name": "ribhi-pr-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RIBHI — secure monitoring and control backend for the PR.SOCIAL Worker API",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/"
+  }
+}
