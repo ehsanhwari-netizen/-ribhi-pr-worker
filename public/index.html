@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>RIBHI — لوحة التحكم</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="gate" class="gate hidden">
+    <form id="gate-form" class="gate-card" autocomplete="off">
+      <h1>RIBHI</h1>
+      <p class="muted">أدخل مفتاح وصول التطبيق للاتصال بالخادم. مفتاح PR.SOCIAL يبقى على الخادم فقط.</p>
+      <input id="gate-key" type="password" inputmode="text" placeholder="مفتاح وصول RIBHI" required>
+      <button type="submit" class="btn primary">دخول</button>
+      <p id="gate-error" class="error-text hidden"></p>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">R</span>
+      <div>
+        <h1>RIBHI</h1>
+        <p class="muted small">لوحة تحكم PR.SOCIAL Worker API</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="conn-chip" class="chip muted">—</span>
+      <button id="refresh-btn" class="btn">تحديث</button>
+      <button id="logout-btn" class="btn ghost hidden">خروج</button>
+    </div>
+  </header>
+
+  <main id="app" class="hidden">
+    <section id="banner" class="banner hidden"></section>
+
+    <section class="card" id="connection-card">
+      <div class="card-head">
+        <h2>حالة الاتصال</h2>
+        <span id="checked-at" class="muted small"></span>
+      </div>
+      <div id="connection-body" class="kv-grid"></div>
+    </section>
+
+    <section class="card" id="worker-card">
+      <div class="card-head">
+        <h2>تشغيل وإيقاف جلب المهام</h2>
+        <span id="worker-chip" class="chip muted">—</span>
+      </div>
+      <div class="row wrap">
+        <button id="start-btn" class="btn primary">تشغيل المهام</button>
+        <button id="stop-btn" class="btn danger">إيقاف المهام</button>
+        <button id="poll-btn" class="btn">دورة جلب الآن</button>
+      </div>
+      <p class="muted small">يُسمح بتشغيل الخدمات المصرح بها فقط من قائمة الخدمات المفعّلة في حساب PR.SOCIAL.</p>
+      <div id="worker-info" class="kv-grid"></div>
+      <h3>الخدمات المصرح بها</h3>
+      <div id="services-list" class="services-list"></div>
+    </section>
+
+    <section class="stats-grid" id="stats-grid"></section>
+
+    <section class="card" id="tasks-card">
+      <div class="card-head">
+        <h2>المهام النشطة</h2>
+        <span id="active-count" class="chip muted">0</span>
+      </div>
+      <div id="active-tasks" class="task-list"></div>
+      <h3>أحدث المهام والنتائج</h3>
+      <div id="recent-tasks" class="task-list"></div>
+    </section>
+
+    <section class="card" id="accounts-card">
+      <div class="card-head">
+        <h2>الحسابات</h2>
+        <span id="accounts-chip" class="chip muted">—</span>
+      </div>
+      <div id="accounts-summary" class="stats-row"></div>
+      <form id="accounts-form" class="inline-form" autocomplete="off">
+        <label class="field">
+          <span>المنصة</span>
+          <select id="acc-platform" required></select>
+        </label>
+        <label class="field grow">
+          <span>أسماء الحسابات (سطر لكل حساب)</span>
+          <textarea id="acc-usernames" rows="2" placeholder="username1&#10;username2" required></textarea>
+        </label>
+        <button type="submit" class="btn primary">إضافة / تحديث</button>
+      </form>
+      <div id="accounts-list" class="account-list"></div>
+    </section>
+
+    <section class="card" id="events-card">
+      <div class="card-head"><h2>سجل الأحداث</h2></div>
+      <div id="events-list" class="event-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer muted small">
+    RIBHI — تعمل العمليات فقط عبر PR.SOCIAL Public API v1 الرسمية. لا تُخزَّن أي أسرار في المتصفح.
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
