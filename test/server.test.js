@@ -347,7 +347,7 @@ test('reissued order IDs from getOrders are rejected after ignore, expiry or set
     ctx.upstream.nextOrders = [{ order_id: 4553701, account: 'delaro4444', reward: 0.3 }];
     const fifth = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
     assert.equal(fifth.json.result.issued, 1, 'a different order ID must still be accepted');
-    assert.equal(fifth.json.status.stats.tasks_taken, 2);
+    assert.equal(fifth.json.status.stats.tasks_taken, 3, 'only genuinely new order IDs count as taken');
     assert.equal(fifth.json.status.stats.tasks_duplicate, 2);
   } finally {
     await ctx.close();
