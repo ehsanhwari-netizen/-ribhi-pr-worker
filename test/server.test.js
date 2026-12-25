@@ -73,7 +73,7 @@ function createFakeUpstream() {
   return upstream;
 }
 
-async function startServer() {
+async function startServer(options = {}) {
   const upstream = createFakeUpstream();
   const errors = [];
   const logger = { error: (...args) => errors.push(args.join(' ')), warn: () => {}, log: () => {} };
@@ -85,7 +85,7 @@ async function startServer() {
     requestTimeoutMs: 5000,
   };
   const client = createClient({ apiBase: 'https://api.pr.social/api/v1', apiToken: API_TOKEN, fetchImpl: upstream.fetchImpl, timeoutMs: 5000 });
-  const handler = createApp({ config, client, logger });
+  const handler = createApp({ config, client, logger, now: options.now });
   const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -295,6 +295,60 @@ test('poll respects provider cooldowns and records error codes without tokens', 
     assert.equal(second.json.result.polled, 0, 'services in cooldown must not be polled again');
     const callsAfter = ctx.upstream.calls.filter((c) => c.path === '/api/v1/getOrders').length;
     assert.equal(callsAfter, callsBefore, 'no additional getOrders call while services are in cooldown');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('reissued order IDs from getOrders are rejected after ignore, expiry or settlement', async () => {
+  let clock = 1700000000000;
+  const ctx = await startServer({ now: () => clock });
+  try {
+    const oldOrder = { order_id: 4553696, account: 'delaro4444', url: 'https://www.instagram.com/p/old/', reward: 0.25 };
+    ctx.upstream.nextOrders = [oldOrder];
+    await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+
+    // 1) First issuance is accepted as a new task.
+    const first = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(first.json.result.issued, 1);
+    assert.equal(first.json.result.duplicates, 0);
+    assert.equal(first.json.status.stats.tasks_taken, 1);
+
+    // 2) Ignore it: the same ID returned again by the API must not be shown or processed.
+    const ignored = await ctx.call('/api/tasks/4553696/delaro4444/ignore', { method: 'POST', body: {} });
+    assert.equal(ignored.json.task.status, 'ignored');
+    clock += 70000;
+    const second = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(second.json.result.issued, 0, 'ignored order must not be issued again');
+    assert.equal(second.json.result.duplicates, 1);
+    assert.equal(second.json.status.stats.tasks_taken, 1, 'tasks_taken must not grow for a duplicate');
+    assert.equal(second.json.status.stats.tasks_duplicate, 1);
+    assert.ok(!second.json.status.tasks.active.some((t) => t.order_id === 4553696));
+    const recent = second.json.status.tasks.recent.find((t) => t.order_id === 4553696);
+    assert.equal(recent.status, 'ignored', 'the old record stays ignored, not a new taken task');
+    const dupEvent = second.json.status.events.find((e) => e.kind === 'task_duplicate');
+    assert.ok(dupEvent && dupEvent.message.includes('4553696'), 'duplicate rejection must be logged clearly');
+
+    // 3) Expiry: a taken task that expires is closed too; the same ID must not come back.
+    clock += 70000;
+    ctx.upstream.nextOrders = [{ order_id: 4553700, account: 'delaro4444', reward: 0.2 }];
+    const third = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(third.json.result.issued, 1);
+    clock += 601000;
+    ctx.upstream.nextOrders = [{ order_id: 4553700, account: 'delaro4444', reward: 0.2 }];
+    const fourth = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(fourth.json.result.issued, 0, 'expired order must not be issued again');
+    assert.equal(fourth.json.result.duplicates, 1);
+    const expired = fourth.json.status.tasks.recent.find((t) => t.order_id === 4553700);
+    assert.equal(expired.status, 'expired');
+
+    // 4) A genuinely different order number is still accepted as new.
+    clock += 70000;
+    ctx.upstream.nextOrders = [{ order_id: 4553701, account: 'delaro4444', reward: 0.3 }];
+    const fifth = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(fifth.json.result.issued, 1, 'a different order ID must still be accepted');
+    assert.equal(fifth.json.status.stats.tasks_taken, 2);
+    assert.equal(fifth.json.status.stats.tasks_duplicate, 2);
   } finally {
     await ctx.close();
   }

@@ -415,6 +415,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       task.status = 'failed';
       task.outcome = status || 'failed';
       task.message = 'لم يتم احتساب المهمة';
+      rememberClosed(task);
       return;
     }
     state.stats.tasksReported += 1;
@@ -422,6 +423,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     task.status = 'reported';
     task.outcome = 'settled';
     task.message = 'تم التأكيد والاحتساب';
+    rememberClosed(task);
   }
 
   async function pollOnce() {
