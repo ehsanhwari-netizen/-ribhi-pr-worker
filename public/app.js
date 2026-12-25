@@ -9,6 +9,7 @@
     api_token_missing: 'مفتاح PR.SOCIAL غير مُعد على الخادم',
     api_token_invalid: 'مفتاح PR.SOCIAL غير صالح على الخادم — حدّث السر في المستودع',
     service_ids_required: 'اختر خدمة واحدة على الأقل قبل التشغيل',
+    no_services_selected: 'لم يتم اختيار خدمة صالحة للجلب',
     unauthorized_service: 'هذه الخدمة غير مصرح بها في حسابك لدى PR.SOCIAL',
     services_unavailable: 'تعذر جلب الخدمات من PR.SOCIAL',
     worker_not_running: 'المهام متوقفة، شغّلها أولاً',
@@ -35,6 +36,7 @@
     key: localStorage.getItem(KEY_STORAGE) || '',
     status: null,
     selected: new Set(),
+    selectionSeeded: false,
     loading: false,
     statusTimer: null,
     tickTimer: null,
@@ -141,9 +143,12 @@
   function applyStatus(status) {
     state.status = status;
     if (!status) return;
-    const workerSelected = status.worker.selected_services || [];
-    if (!state.selected.size && workerSelected.length) {
-      state.selected = new Set(workerSelected);
+    if (!state.selectionSeeded) {
+      state.selectionSeeded = true;
+      const workerSelected = (status.worker.selected_services || [])
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0);
+      if (workerSelected.length) state.selected = new Set(workerSelected);
     }
     $('app').classList.remove('hidden');
     $('logout-btn').classList.remove('hidden');
@@ -168,8 +173,11 @@
     renderEvents(status);
   }
 
-  function kv(label, value) {
-    return el('div', { class: 'kv' }, [el('span', { class: 'k', text: label }), el('span', { class: 'v', text: value })]);
+  function kv(label, value, valueId) {
+    return el('div', { class: 'kv' }, [
+      el('span', { class: 'k', text: label }),
+      el('span', { class: 'v', id: valueId || null, text: value }),
+    ]);
   }
 
   function renderConnection(status) {
@@ -185,19 +193,66 @@
     box.appendChild(kv('إصدار خادم RIBHI', status.server.version));
   }
 
+  function selectionLabels() {
+    const services = (state.status && state.status.services) || [];
+    return [...state.selected]
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0)
+      .sort((a, b) => a - b)
+      .map((id) => {
+        const service = services.find((item) => Number(item.service_id) === id);
+        const name = service && service.name ? service.name : null;
+        return name ? name + ' (#' + id + ')' : '#' + id;
+      });
+  }
+
+  function updateWorkerControls(status) {
+    const configured = Boolean(status.connection.api_token_configured);
+    const hasSelection = state.selected.size > 0;
+    $('start-btn').disabled = status.worker.running || !configured || state.loading || !hasSelection;
+    $('stop-btn').disabled = !status.worker.running || state.loading;
+    $('poll-btn').disabled = !configured || state.loading || !hasSelection;
+  }
+
+  function syncSelectionUI() {
+    const labels = selectionLabels();
+    const summary = $('selection-summary');
+    if (summary) {
+      if (labels.length) {
+        summary.textContent = 'الخدمات المحددة (' + labels.length + '): ' + labels.join('، ') + ' — اضغط «دورة جلب الآن» لجلب المهام لهذه الخدمات فقط.';
+        summary.classList.add('has-selection');
+      } else {
+        summary.textContent = 'لم تُحدد أي خدمة بعد — اختر خدمة واحدة أو أكثر ثم اضغط «دورة جلب الآن».';
+        summary.classList.remove('has-selection');
+      }
+    }
+    const selectedValue = $('worker-selected-value');
+    if (selectedValue) selectedValue.textContent = labels.length ? labels.join('، ') : '—';
+    const list = $('services-list');
+    if (list) {
+      list.querySelectorAll('.service').forEach((card) => {
+        const id = Number(card.getAttribute('data-service-id'));
+        const on = state.selected.has(id);
+        card.classList.toggle('selected', on);
+        const checkbox = card.querySelector('input[type="checkbox"]');
+        if (checkbox && checkbox.checked !== on) checkbox.checked = on;
+      });
+    }
+    if (state.status) updateWorkerControls(state.status);
+  }
+
   function renderWorker(status) {
     const worker = status.worker;
     const chip = $('worker-chip');
     chip.className = 'chip ' + (worker.running ? 'ok' : 'muted');
     chip.textContent = worker.running ? 'قيد التشغيل' : 'متوقف';
-    $('start-btn').disabled = worker.running || !status.connection.api_token_configured || state.loading;
-    $('stop-btn').disabled = !worker.running || state.loading;
-    $('poll-btn').disabled = !worker.running || state.loading;
+    updateWorkerControls(status);
 
+    const selectedLabels = selectionLabels();
     const box = $('worker-info');
     box.textContent = '';
     box.appendChild(kv('الحالة', worker.running ? 'يجلب المهام تلقائياً' : 'متوقف'));
-    box.appendChild(kv('الخدمات المختارة', worker.selected_services.length ? worker.selected_services.join(', ') : '—'));
+    box.appendChild(kv('الخدمات المختارة', selectedLabels.length ? selectedLabels.join('، ') : '—', 'worker-selected-value'));
     box.appendChild(kv('دورة الجلب', Math.round((worker.poll_interval_ms || 0) / 1000) + ' ث'));
     box.appendChild(kv('آخر جلب', fmtTime(worker.last_poll_at)));
     box.appendChild(kv('الجلب القادم', worker.running ? fmtTime(worker.next_poll_at) : '—'));
@@ -214,32 +269,41 @@
     const services = status.services || [];
     if (!services.length) {
       list.appendChild(el('p', { class: 'muted small', text: status.services_error ? 'تعذر جلب الخدمات: ' + errorText(status.services_error) : 'لا توجد خدمات متاحة.' }));
+      syncSelectionUI();
       return;
     }
-    const runningIds = new Set(status.worker.selected_services || []);
+    const runningIds = new Set((status.worker.selected_services || []).map(Number));
     for (const service of services) {
-      const checkbox = el('input', { type: 'checkbox' });
-      checkbox.checked = state.selected.has(service.service_id);
+      const serviceId = Number(service.service_id);
+      const isSelected = state.selected.has(serviceId);
+      const checkbox = el('input', { type: 'checkbox', 'data-service-id': String(serviceId) });
+      checkbox.checked = isSelected;
       checkbox.addEventListener('change', () => {
-        if (checkbox.checked) state.selected.add(service.service_id);
-        else state.selected.delete(service.service_id);
+        if (checkbox.checked) state.selected.add(serviceId);
+        else state.selected.delete(serviceId);
+        syncSelectionUI();
       });
+      const badge = el('span', { class: 'chip ok selection-badge', text: 'محدد' });
       const meta = el('div', { class: 'meta' }, [
-        el('span', { text: '#' + service.service_id }),
+        el('span', { text: '#' + serviceId }),
         el('span', { text: service.platform }),
         el('span', { text: service.action }),
       ]);
       const rewardLine = el('div', { class: 'meta' }, [
         el('span', { text: 'المكافأة: ' + fmtMoney(service.reward) }),
         el('span', { text: 'المتاح الآن: ' + service.available }),
-        runningIds.has(service.service_id) ? el('span', { class: 'chip ok', text: 'يعمل الآن' }) : null,
+        runningIds.has(serviceId) ? el('span', { class: 'chip ok', text: 'يعمل الآن' }) : null,
       ]);
-      list.appendChild(el('div', { class: 'service' }, [
-        el('label', null, [checkbox, el('span', { text: service.name || ('خدمة ' + service.service_id) })]),
+      list.appendChild(el('div', {
+        class: 'service' + (isSelected ? ' selected' : ''),
+        'data-service-id': String(serviceId),
+      }, [
+        el('label', null, [checkbox, el('span', { text: service.name || ('خدمة ' + serviceId) }), badge]),
         meta,
         rewardLine,
       ]));
     }
+    syncSelectionUI();
   }
 
   function renderStats(status) {
@@ -404,11 +468,7 @@
       else if (err.code !== 'unauthorized') showBanner('تعذر تحميل البيانات: ' + errorText(err.code, err.data));
     } finally {
       state.loading = false;
-      if (state.status) {
-        $('start-btn').disabled = state.status.worker.running || !state.status.connection.api_token_configured;
-        $('stop-btn').disabled = !state.status.worker.running;
-        $('poll-btn').disabled = !state.status.worker.running;
-      }
+      if (state.status) updateWorkerControls(state.status);
     }
   }
 
@@ -451,6 +511,8 @@
       const value = $('gate-key').value.trim();
       if (!value) return;
       state.key = value;
+      state.selected = new Set();
+      state.selectionSeeded = false;
       localStorage.setItem(KEY_STORAGE, value);
       $('gate-key').value = '';
       await load(false);
@@ -465,16 +527,21 @@
       state.key = '';
       state.status = null;
       state.selected = new Set();
+      state.selectionSeeded = false;
       stopTimers();
       showGate();
     });
 
     $('refresh-btn').addEventListener('click', () => load(true));
 
-    $('start-btn').addEventListener('click', () => withBusy('start', () => api('/api/worker/start', {
-      method: 'POST',
-      body: { service_ids: [...state.selected] },
-    })));
+    $('start-btn').addEventListener('click', () => {
+      const ids = [...state.selected].map(Number).sort((a, b) => a - b);
+      if (!ids.length) {
+        window.alert(ERROR_TEXT.service_ids_required);
+        return;
+      }
+      withBusy('start', () => api('/api/worker/start', { method: 'POST', body: { service_ids: ids } }));
+    });
 
     $('stop-btn').addEventListener('click', () => withBusy('stop', () => api('/api/worker/stop', {
       method: 'POST',
@@ -482,10 +549,54 @@
     })));
 
     $('poll-btn').addEventListener('click', () => withBusy('poll', async () => {
-      const data = await api('/api/worker/poll', { method: 'POST', body: {} });
-      if (data.result && data.result.busy) window.alert('دورة جلب قيد التنفيذ بالفعل');
-      else if (data.result && data.result.ok === false && data.result.error) window.alert(errorText(data.result.error));
-      return data.status;
+      const ids = [...state.selected].map(Number).sort((a, b) => a - b);
+      if (!ids.length) {
+        window.alert(ERROR_TEXT.service_ids_required);
+        return null;
+      }
+      const current = state.status;
+      const wasRunning = Boolean(current && current.worker.running);
+      const runningIds = wasRunning
+        ? (current.worker.selected_services || []).map(Number).sort((a, b) => a - b)
+        : [];
+      const matchesRunning = wasRunning
+        && runningIds.length === ids.length
+        && ids.every((id, index) => id === runningIds[index]);
+
+      let startedSingleCycle = false;
+      let result = null;
+      let finalStatus = null;
+      let pollError = null;
+
+      if (!matchesRunning) {
+        // The official Worker API applies service_ids only through /worker/start.
+        await api('/api/worker/start', { method: 'POST', body: { service_ids: ids } });
+        startedSingleCycle = !wasRunning;
+      }
+      try {
+        const data = await api('/api/worker/poll', { method: 'POST', body: {} });
+        result = data.result || null;
+        finalStatus = data.status || null;
+      } catch (err) {
+        pollError = err;
+      } finally {
+        if (startedSingleCycle) {
+          let stopped = null;
+          for (let attempt = 0; attempt < 2 && !stopped; attempt += 1) {
+            try {
+              stopped = await api('/api/worker/stop', { method: 'POST', body: {} });
+            } catch (stopError) {
+              stopped = null;
+            }
+          }
+          if (stopped) finalStatus = stopped;
+          else if (!pollError) window.alert('تعذر إيقاف الجلب التلقائي بعد دورة الجلب — اضغط «إيقاف المهام» فوراً.');
+        }
+      }
+      if (pollError) throw pollError;
+      if (result && result.busy) window.alert('دورة جلب قيد التنفيذ بالفعل');
+      else if (result && result.ok === false && result.error) window.alert(errorText(result.error));
+      return finalStatus;
     }));
 
     $('accounts-form').addEventListener('submit', async (event) => {

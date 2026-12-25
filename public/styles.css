@@ -131,6 +131,11 @@ main { max-width: 1100px; margin: 18px auto 40px; padding: 0 14px; display: flex
 .service label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
 .service .meta { color: var(--muted); font-size: 0.78rem; display: flex; gap: 8px; flex-wrap: wrap; }
 .service input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); }
+.service.selected { border-color: var(--primary); background: rgba(59, 130, 246, 0.08); }
+.service .selection-badge { display: none; margin-inline-start: auto; }
+.service.selected .selection-badge { display: inline-flex; }
+.selection-summary { margin: 0 0 10px; }
+.selection-summary.has-selection { color: #86efac; }
 
 .task-list { display: flex; flex-direction: column; gap: 10px; }
 .task {
