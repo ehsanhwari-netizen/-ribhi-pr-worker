@@ -109,12 +109,17 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     lastPollError: null,
     cooldowns: new Map(),
     tasks: new Map(),
+    // Permanent ledger of order IDs that reached a terminal state (ignored,
+    // expired, reported, failed). It is never trimmed with state.tasks so a
+    // task the API keeps returning can never be shown or processed as new.
+    closedOrders: new Map(),
     events: [],
     stats: {
       tasksTaken: 0,
       tasksReported: 0,
       tasksOnCheck: 0,
       tasksIgnored: 0,
+      tasksDuplicate: 0,
       earnedTotal: 0,
       earnedPending: 0,
       polls: 0,
@@ -253,6 +258,19 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     }
   }
 
+  const CLOSED_STATUSES = new Set(['ignored', 'expired', 'reported', 'failed']);
+
+  function rememberClosed(task) {
+    if (!task || !isPositiveInt(Number(task.order_id)) || !CLOSED_STATUSES.has(task.status)) return;
+    state.closedOrders.set(Number(task.order_id), {
+      order_id: Number(task.order_id),
+      account: task.account,
+      status: task.status,
+      outcome: task.outcome,
+      recorded_at: now(),
+    });
+  }
+
   function expireTasks() {
     const t = now();
     for (const task of state.tasks.values()) {
@@ -261,6 +279,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         task.outcome = 'expired';
         task.message = 'انتهت مدة استلام المهمة';
         task.updated_at = t;
+        rememberClosed(task);
       }
     }
   }
@@ -268,10 +287,22 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
   function addTask(order, service, ttlSeconds) {
     const orderId = Number(order && order.order_id);
     const account = order && order.account ? String(order.account) : '';
-    if (!isPositiveInt(orderId) || !account) return null;
+    if (!isPositiveInt(orderId) || !account) return 'invalid';
     const key = taskKey(orderId, account);
     const existing = state.tasks.get(key);
-    if (existing && (existing.status === 'taken' || existing.status === 'on_check')) return null;
+    if (existing && (existing.status === 'taken' || existing.status === 'on_check')) return 'active';
+    if (existing && CLOSED_STATUSES.has(existing.status)) rememberClosed(existing);
+    const closed = state.closedOrders.get(orderId) || (existing && CLOSED_STATUSES.has(existing.status) ? { status: existing.status, outcome: existing.outcome, account } : null);
+    if (closed) {
+      state.stats.tasksDuplicate += 1;
+      pushEvent('task_duplicate', `أعاد PR.SOCIAL Worker API المهمة القديمة #${orderId} للحساب ${account} (الحالة السابقة: ${closed.status}) — تم تجاهلها ولم تُعرض كمهمة جديدة`, {
+        order_id: orderId,
+        account,
+        service_id: service ? Number(service.service_id) : null,
+        previous_status: closed.status,
+      });
+      return 'duplicate';
+    }
     const takenAt = now();
     const ttl = isPositiveInt(Number(ttlSeconds)) ? Number(ttlSeconds) : 600;
     const hold = Number(order.hold_days);
@@ -303,7 +334,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       service_id: task.service_id,
     });
     trimTasks();
-    return task;
+    return 'issued';
   }
 
   function viewTask(task) {
@@ -346,6 +377,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         task.status = 'reported';
         task.outcome = 'settled';
         task.message = 'تم التأكيد والاحتساب';
+        rememberClosed(task);
       }
       return;
     }
@@ -354,10 +386,12 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       task.status = 'expired';
       task.outcome = 'expired';
       task.message = 'انتهت صلاحية المهمة';
+      rememberClosed(task);
     } else if (code === 'completion_not_registered') {
       task.status = 'failed';
       task.outcome = 'completion_not_registered';
       task.message = 'لم يعد الطلب يقبل التأكيد';
+      rememberClosed(task);
     } else {
       task.outcome = code;
       task.message = code;
@@ -409,6 +443,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       }
       let polled = 0;
       let issued = 0;
+      let duplicates = 0;
       let lastError = null;
       for (const service of targets) {
         const serviceId = Number(service.service_id);
@@ -420,10 +455,17 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
           const orders = Array.isArray(data.orders) ? data.orders : [];
           const ttl = Number(data.ttl) || 600;
           for (const order of orders) {
-            if (addTask(order, service, ttl)) issued += 1;
+            const outcome = addTask(order, service, ttl);
+            if (outcome === 'issued') issued += 1;
+            else if (outcome === 'duplicate') duplicates += 1;
           }
           if (!orders.length) {
             const wait = Math.max(5, Number(data.retry_after) || 60);
+            state.cooldowns.set(serviceId, now() + wait * 1000);
+          } else if (!issued && duplicates) {
+            // The provider only returned a previously closed order; back off
+            // instead of hammering getOrders every cycle.
+            const wait = Math.max(15, Number(data.retry_after) || 60);
             state.cooldowns.set(serviceId, now() + wait * 1000);
           }
         } catch (err) {
@@ -441,7 +483,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         }
       }
       state.lastPollError = issued === 0 && lastError ? lastError : null;
-      return { ok: true, polled, issued };
+      return { ok: true, polled, issued, duplicates };
     } finally {
       state.polling = false;
       state.nextPollAt = state.running ? now() + config.pollIntervalMs : null;
@@ -538,6 +580,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         tasks_reported: state.stats.tasksReported,
         tasks_on_check: state.stats.tasksOnCheck,
         tasks_ignored: state.stats.tasksIgnored,
+        tasks_duplicate: state.stats.tasksDuplicate,
         earned_total: roundMoney(state.stats.earnedTotal),
         earned_pending: roundMoney(state.stats.earnedPending),
         polls: state.stats.polls,
@@ -628,6 +671,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     task.outcome = 'ignored';
     task.message = 'تم تجاهل المهمة';
     task.updated_at = now();
+    rememberClosed(task);
     state.stats.tasksIgnored += 1;
     pushEvent('task_ignored', `تم تجاهل المهمة #${task.order_id} للحساب ${task.account}`, {
       order_id: task.order_id,
@@ -797,6 +841,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
             tasks_reported: state.stats.tasksReported,
             tasks_on_check: state.stats.tasksOnCheck,
             tasks_ignored: state.stats.tasksIgnored,
+            tasks_duplicate: state.stats.tasksDuplicate,
             earned_total: roundMoney(state.stats.earnedTotal),
             earned_pending: roundMoney(state.stats.earnedPending),
           },
