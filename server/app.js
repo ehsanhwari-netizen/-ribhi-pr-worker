@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { PrSocialError } = require('./prsocial');
+const { validateOrderTarget } = require('../lib/task-rules');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const CACHE_TTL_MS = 20000;
@@ -288,6 +289,20 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     const orderId = Number(order && order.order_id);
     const account = order && order.account ? String(order.account) : '';
     if (!isPositiveInt(orderId) || !account) return 'invalid';
+    const verdict = validateOrderTarget(service, order);
+    if (!verdict.ok) {
+      const reasonText = verdict.reason === 'like_order_not_post_url'
+        ? `رابط المهمة ليس رابط منشور إنستغرام (النوع المكتشف: ${verdict.url_kind}) ولا يمكن اعتبارها مهمة Like`
+        : 'بيانات المهمة لا تطابق الخدمة المطلوبة';
+      pushEvent('task_rejected', `رُفضت المهمة #${orderId} للحساب ${account}: ${reasonText}`, {
+        order_id: orderId,
+        account,
+        service_id: service ? Number(service.service_id) : null,
+        reason: verdict.reason,
+        url_kind: verdict.url_kind,
+      });
+      return 'rejected';
+    }
     const key = taskKey(orderId, account);
     const existing = state.tasks.get(key);
     if (existing && (existing.status === 'taken' || existing.status === 'on_check')) return 'active';
@@ -446,6 +461,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       let polled = 0;
       let issued = 0;
       let duplicates = 0;
+      let rejected = 0;
       let lastError = null;
       for (const service of targets) {
         const serviceId = Number(service.service_id);
@@ -460,11 +476,12 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
             const outcome = addTask(order, service, ttl);
             if (outcome === 'issued') issued += 1;
             else if (outcome === 'duplicate') duplicates += 1;
+            else if (outcome === 'rejected') rejected += 1;
           }
           if (!orders.length) {
             const wait = Math.max(5, Number(data.retry_after) || 60);
             state.cooldowns.set(serviceId, now() + wait * 1000);
-          } else if (!issued && duplicates) {
+          } else if (!issued && (duplicates || rejected)) {
             // The provider only returned a previously closed order; back off
             // instead of hammering getOrders every cycle.
             const wait = Math.max(15, Number(data.retry_after) || 60);
@@ -485,7 +502,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         }
       }
       state.lastPollError = issued === 0 && lastError ? lastError : null;
-      return { ok: true, polled, issued, duplicates };
+      return { ok: true, polled, issued, duplicates, rejected };
     } finally {
       state.polling = false;
       state.nextPollAt = state.running ? now() + config.pollIntervalMs : null;

@@ -39,6 +39,7 @@ function createFakeUpstream() {
         services: [
           { service_id: 2, name: 'Instagram متابعين', platform: 'instagram', action: 'follow', reward: 0.25, available: 12, delay: 3 },
           { service_id: 12, name: 'TikTok إعجابات', platform: 'tiktok', action: 'like', reward: 0.1, available: 40, delay: 5 },
+          { service_id: 13, name: 'Instagram إعجابات', platform: 'instagram', action: 'like', reward: 0.2, available: 25, delay: 4 },
         ],
       });
     }
@@ -153,7 +154,7 @@ test('status reports connection, services, accounts, stats and never exposes the
     assert.equal(status, 200);
     assert.equal(json.connection.connected, true);
     assert.equal(json.connection.api_token_configured, true);
-    assert.equal(json.services.length, 2);
+    assert.equal(json.services.length, 3);
     assert.equal(json.accounts.summary.total, 1);
     assert.equal(json.accounts.summary.active, 1);
     assert.equal(json.accounts.items[0].username, 'delaro4444');
@@ -366,6 +367,49 @@ test('accounts add validates input and forwards only official fields', async () 
     const addCall = ctx.upstream.calls.find((c) => c.path === '/api/v1/accounts/add');
     assert.deepEqual(addCall.body, { platform: 'instagram', usernames: ['user1', 'user2'] });
     assert.equal(ok.json.accounts.summary.total, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('Like service rejects profile URLs and accepts post URLs while Follow stays unaffected', async () => {
+  let clock = 1700000000000;
+  const ctx = await startServer({ now: () => clock });
+  try {
+    // Service 13 is Instagram Like: a profile URL is a Follow link and must be rejected.
+    await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [13] } });
+    ctx.upstream.nextOrders = [
+      { order_id: 4605790, account: 'delaro4444', url: 'https://www.instagram.com/korsakvlad/', reward: 0.2 },
+    ];
+    const wrong = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(wrong.json.result.issued, 0, 'profile link must not be issued as a Like task');
+    assert.equal(wrong.json.result.rejected, 1);
+    assert.equal(wrong.json.status.stats.tasks_taken, 0);
+    assert.equal(wrong.json.status.tasks.active.length, 0);
+    const rejectedEvent = wrong.json.status.events.find((e) => e.kind === 'task_rejected');
+    assert.ok(rejectedEvent && rejectedEvent.message.includes('4605790'), 'rejection must be logged');
+    assert.equal(rejectedEvent.reason, 'like_order_not_post_url');
+    assert.equal(rejectedEvent.url_kind, 'profile');
+
+    // After cooldown, the same order with a real post URL is accepted as Like.
+    clock += 61000;
+    ctx.upstream.nextOrders = [
+      { order_id: 4605790, account: 'delaro4444', url: 'https://www.instagram.com/p/Cxyz123/', reward: 0.2 },
+    ];
+    const fixed = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(fixed.json.result.issued, 1);
+    assert.equal(fixed.json.status.tasks.active[0].url, 'https://www.instagram.com/p/Cxyz123/');
+    assert.equal(fixed.json.status.tasks.active[0].action, 'like');
+
+    // Follow service 2 with a profile URL still works exactly as before.
+    await ctx.call('/api/worker/stop', { method: 'POST', body: {} });
+    await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    ctx.upstream.nextOrders = [
+      { order_id: 4605791, account: 'delaro4444', url: 'https://www.instagram.com/korsakvlad/', reward: 0.25 },
+    ];
+    const follow = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(follow.json.result.issued, 1, 'Follow tasks must not be affected');
+    assert.equal(follow.json.status.tasks.active[0].action, 'follow');
   } finally {
     await ctx.close();
   }
