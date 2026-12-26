@@ -409,7 +409,10 @@ test('Like service rejects profile URLs and accepts post URLs while Follow stays
     ];
     const follow = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
     assert.equal(follow.json.result.issued, 1, 'Follow tasks must not be affected');
-    assert.equal(follow.json.status.tasks.active[0].action, 'follow');
+    const followTask = follow.json.status.tasks.active.find((t) => String(t.order_id) === '4605791');
+    assert.ok(followTask, 'Follow task must be issued with its profile URL');
+    assert.equal(followTask.action, 'follow');
+    assert.equal(followTask.url, 'https://www.instagram.com/korsakvlad/');
   } finally {
     await ctx.close();
   }
