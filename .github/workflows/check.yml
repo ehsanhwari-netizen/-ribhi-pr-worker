@@ -18,7 +18,55 @@ jobs:
         with:
           node-version: 20
 
-      - name: اختبار الاتصال مع PR.SOCIAL
+      - name: فحص صيغة worker.js
+        run: node --check worker.js
+
+      - name: اختبار الاتصال مع PR.SOCIAL (بدون مهام حقيقية)
         env:
           PR_SOCIAL_API_TOKEN: ${{ secrets.PR_SOCIAL_API_TOKEN }}
-        run: node worker.js
+        run: |
+          # اختبار فقط: جلب قائمة الخدمات بدون تنفيذ أي مهمة
+          node -e "
+            const https = require('https');
+            const token = process.env.PR_SOCIAL_API_TOKEN;
+            if (!token || !token.startsWith('prsa_')) {
+              console.error('مفتاح API غير صالح');
+              process.exit(1);
+            }
+            const url = 'https://api.pr.social/api/v1/services?api_token=' + encodeURIComponent(token);
+            https.get(url, (res) => {
+              let data = '';
+              res.on('data', chunk => data += chunk);
+              res.on('end', () => {
+                try {
+                  const json = JSON.parse(data);
+                  if (json.error) {
+                    console.error('خطأ من API:', json.error);
+                    process.exit(1);
+                  }
+                  console.log('تم الاتصال بنجاح مع PR.SOCIAL Worker API');
+                  const services = json.services || [];
+                  const like = services.find(s => Number(s.service_id) === 2);
+                  const follow = services.find(s => Number(s.service_id) === 1);
+                  console.log('خدمة الإعجاب (ID 2):', like ? 'موجودة' : 'غير موجودة');
+                  console.log('خدمة المتابعة (ID 1):', follow ? 'موجودة' : 'غير موجودة');
+                } catch (e) {
+                  console.error('فشل في تحليل الرد:', e.message);
+                  process.exit(1);
+                }
+              });
+            }).on('error', (e) => {
+              console.error('خطأ في الاتصال:', e.message);
+              process.exit(1);
+            });
+          "
+
+      - name: رفع سجلات الفحص
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-check-logs
+          path: |
+            worker.log
+            state.json
+        retention-days: 7

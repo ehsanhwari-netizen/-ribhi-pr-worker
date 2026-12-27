@@ -1,0 +1,14 @@
+{
+  "instagram_accounts": [],
+  "service_ids": {
+    "like": 2,
+    "follow": 1
+  },
+  "poll_interval_ms": 30000,
+  "max_orders_per_batch": 200,
+  "ttl_seconds": 600,
+  "backend_port": 3000,
+  "backend_url": "https://your-backend-server.com",
+  "max_retries": 3,
+  "retry_delay_ms": 5000
+}

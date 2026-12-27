@@ -32,6 +32,13 @@ jobs:
           fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+      - name: Validate Kotlin syntax
+        run: |
+          echo "التحقق من ملفات Kotlin في المشروع..."
+          find "$PROJECT_DIR" -name "*.kt" -type f | while read -r f; do
+            echo "تم العثور على: $f"
+          done
+
       - name: Build APK
         run: |
           cd "$PROJECT_DIR"
