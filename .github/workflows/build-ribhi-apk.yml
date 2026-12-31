@@ -3,7 +3,7 @@ name: Build RIBHI Android APK (android/)
 on:
   workflow_dispatch:
   push:
-    branches: [ appjet, main, master ]
+    branches: [ appjet, main, master, fix-tasks ]
     paths:
       - 'android/**'
       - '.github/workflows/build-ribhi-apk.yml'
