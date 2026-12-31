@@ -303,9 +303,10 @@ public class MainActivity extends AppCompatActivity {
         JSONObject tasks = status.optJSONObject("tasks");
         JSONObject stats = status.optJSONObject("stats");
         JSONArray events = status.optJSONArray("events");
+        String targetAccount = status.isNull("target_account") ? "" : status.optString("target_account", "");
 
         renderConnection(connection);
-        renderWorker(worker, services);
+        renderWorker(worker, services, targetAccount);
         renderStats(stats);
         renderTasks(tasks);
         renderAccounts(accounts);
@@ -346,7 +347,7 @@ public class MainActivity extends AppCompatActivity {
         addInfoRow("آخر فحص", formatTime(connection.optString("checked_at", "")));
     }
 
-    private void renderWorker(JSONObject worker, JSONArray services) {
+    private void renderWorker(JSONObject worker, JSONArray services, String targetAccount) {
         if (worker == null) {
             worker = new JSONObject();
         }
@@ -416,6 +417,9 @@ public class MainActivity extends AppCompatActivity {
         }
         selectedServices.retainAll(authorized);
 
+        addInfoRow("الحساب المستهدف", targetAccount == null || targetAccount.isEmpty()
+                ? "غير محدد (أي حساب مرتبط)"
+                : targetAccount);
         long intervalSec = Math.max(1, worker.optLong("poll_interval_ms", 0) / 1000);
         String lastError = worker.isNull("last_poll_error") ? "" : worker.optString("last_poll_error", "");
         addInfoRow("فترة الجلب التلقائي", intervalSec + " ثانية");

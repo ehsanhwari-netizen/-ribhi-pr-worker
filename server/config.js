@@ -26,6 +26,10 @@ const config = {
   pollIntervalMs: parsePositiveInt(process.env.RIBHI_POLL_INTERVAL_MS, 60000),
   defaultServiceIds: parseServiceIds(process.env.RIBHI_DEFAULT_SERVICE_IDS),
   requestTimeoutMs: parsePositiveInt(process.env.RIBHI_UPSTREAM_TIMEOUT_MS, 20000),
+  // Single Instagram account allowed to receive tasks. Empty = accept any account.
+  targetAccount: String(process.env.RIBHI_TARGET_ACCOUNT || '').trim(),
+  // Where the closed-order ledger is persisted across restarts.
+  ledgerFile: process.env.RIBHI_LEDGER_FILE || '',
 };
 
 module.exports = { config, OFFICIAL_API_BASE };

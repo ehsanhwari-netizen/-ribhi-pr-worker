@@ -84,6 +84,8 @@ async function startServer(options = {}) {
     pollIntervalMs: 60000,
     defaultServiceIds: [],
     requestTimeoutMs: 5000,
+    ledgerFile: options.ledgerFile,
+    targetAccount: options.targetAccount,
   };
   const client = createClient({ apiBase: 'https://api.pr.social/api/v1', apiToken: API_TOKEN, fetchImpl: upstream.fetchImpl, timeoutMs: 5000 });
   const handler = createApp({ config, client, logger, now: options.now });
@@ -415,5 +417,69 @@ test('Like service rejects profile URLs and accepts post URLs while Follow stays
     assert.equal(followTask.url, 'https://www.instagram.com/korsakvlad/');
   } finally {
     await ctx.close();
+  }
+});
+
+test('only the configured target account receives tasks (delaro4444)', async () => {
+  const ctx = await startServer({ targetAccount: 'delaro4444' });
+  try {
+    await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    ctx.upstream.nextOrders = [
+      { order_id: 5001, account: 'delaro4444', url: 'https://www.instagram.com/p/ok1/', reward: 0.2 },
+      { order_id: 5002, account: 'delaro5555', url: 'https://www.instagram.com/p/other/', reward: 0.2 },
+    ];
+    const poll = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(poll.status, 200);
+    assert.equal(poll.json.result.issued, 1, 'only the target account order is issued');
+    assert.equal(poll.json.result.rejected, 1, 'the other account order is rejected');
+    assert.equal(poll.json.status.tasks.active.length, 1);
+    assert.equal(poll.json.status.tasks.active[0].account, 'delaro4444');
+    const rejected = poll.json.status.events.find((e) => e.kind === 'task_rejected');
+    assert.ok(rejected && rejected.message.includes('5002'), 'rejection must be logged');
+    assert.equal(rejected.reason, 'account_not_target');
+    assert.equal(poll.json.status.target_account, 'delaro4444');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('closed-order ledger survives a server restart (no old task re-issued as new)', async () => {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ledgerFile = path.join(os.tmpdir(), `ribhi-ledger-${process.pid}-${Date.now()}.json`);
+
+  // First run: ignore an order so it is written to the ledger file.
+  const first = await startServer({ ledgerFile });
+  try {
+    await first.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    first.upstream.nextOrders = [
+      { order_id: 6001, account: 'delaro4444', url: 'https://www.instagram.com/p/a/', reward: 0.2 },
+    ];
+    await first.call('/api/worker/poll', { method: 'POST', body: {} });
+    const ignored = await first.call('/api/tasks/6001/delaro4444/ignore', { method: 'POST', body: {} });
+    assert.equal(ignored.json.task.status, 'ignored');
+  } finally {
+    await first.close();
+  }
+
+  // Verify the ledger file actually contains the closed order.
+  const onDisk = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.ok(onDisk['6001'], 'ledger file must contain the closed order');
+
+  // Second run: new process, same ledger file — the same order must be a duplicate.
+  const second = await startServer({ ledgerFile });
+  try {
+    await second.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    second.upstream.nextOrders = [
+      { order_id: 6001, account: 'delaro4444', url: 'https://www.instagram.com/p/a/', reward: 0.2 },
+    ];
+    const poll = await second.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(poll.json.result.issued, 0, 'order closed before restart must not be issued again');
+    assert.equal(poll.json.result.duplicates, 1);
+    assert.equal(poll.json.status.tasks.active.length, 0);
+  } finally {
+    await second.close();
+    try { fs.unlinkSync(ledgerFile); } catch { /* ignore */ }
   }
 });

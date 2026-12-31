@@ -100,6 +100,44 @@ function readJsonBody(req) {
 }
 
 function createApp({ config, client, now = () => Date.now(), logger = console }) {
+  // Persistent ledger file: survives process restarts. Every order id that reached a
+  // terminal state (ignored / expired / reported / failed) is stored here so that a
+  // task the PR.SOCIAL API keeps returning is never shown or processed as new again.
+  // When no ledger path is configured (tests), the ledger stays in-memory only.
+  const LEDGER_FILE = config.ledgerFile || process.env.RIBHI_LEDGER_FILE || '';
+
+  function readLedger() {
+    if (!LEDGER_FILE) return {};
+    try {
+      const raw = fs.readFileSync(LEDGER_FILE, 'utf8');
+      const data = JSON.parse(raw);
+      if (data && typeof data === 'object') return data;
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        if (logger && typeof logger.warn === 'function') logger.warn('ledger_read_failed', err.code || 'error');
+      }
+    }
+    return {};
+  }
+
+  function writeLedger(ledger) {
+    if (!LEDGER_FILE) return;
+    try {
+      fs.mkdirSync(path.dirname(LEDGER_FILE), { recursive: true });
+      const tmp = `${LEDGER_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(ledger));
+      fs.renameSync(tmp, LEDGER_FILE);
+    } catch (err) {
+      if (logger && typeof logger.warn === 'function') logger.warn('ledger_write_failed', err.code || 'error');
+    }
+  }
+
+  const initialLedger = readLedger();
+
+  // The single Instagram account this worker is allowed to act for. When empty,
+  // every account returned by /getOrders is accepted (original behaviour).
+  const targetAccount = String(config.targetAccount || process.env.RIBHI_TARGET_ACCOUNT || '').trim();
+
   const state = {
     running: false,
     selectedServices: [],
@@ -113,7 +151,8 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     // Permanent ledger of order IDs that reached a terminal state (ignored,
     // expired, reported, failed). It is never trimmed with state.tasks so a
     // task the API keeps returning can never be shown or processed as new.
-    closedOrders: new Map(),
+    // Seeded from LEDGER_FILE so it survives a server restart.
+    closedOrders: new Map(Object.entries(initialLedger).map(([id, v]) => [Number(id), v])),
     events: [],
     stats: {
       tasksTaken: 0,
@@ -121,6 +160,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       tasksOnCheck: 0,
       tasksIgnored: 0,
       tasksDuplicate: 0,
+      tasksRejected: 0,
       earnedTotal: 0,
       earnedPending: 0,
       polls: 0,
@@ -270,6 +310,10 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       outcome: task.outcome,
       recorded_at: now(),
     });
+    // Persist immediately so a restart cannot re-open an already closed order.
+    const out = {};
+    for (const [id, entry] of state.closedOrders.entries()) out[id] = entry;
+    writeLedger(out);
   }
 
   function expireTasks() {
@@ -289,6 +333,21 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     const orderId = Number(order && order.order_id);
     const account = order && order.account ? String(order.account) : '';
     if (!isPositiveInt(orderId) || !account) return 'invalid';
+
+    // Only the configured target account is allowed to receive tasks. When the
+    // provider returns a different account (e.g. another linked Instagram account),
+    // the order is rejected and recorded as an event so it is never shown or acted on.
+    if (targetAccount && normalizeKey(account) !== normalizeKey(targetAccount)) {
+      state.stats.tasksRejected = (state.stats.tasksRejected || 0) + 1;
+      pushEvent('task_rejected', `رُفضت المهمة #${orderId} لأنها للحساب ${account} وليس الحساب المستهدف ${targetAccount}`, {
+        order_id: orderId,
+        account,
+        service_id: service ? Number(service.service_id) : null,
+        reason: 'account_not_target',
+      });
+      return 'rejected';
+    }
+
     const verdict = validateOrderTarget(service, order);
     if (!verdict.ok) {
       const reasonText = verdict.reason === 'like_order_not_post_url'
@@ -553,6 +612,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       ok: true,
       server: { version: VERSION, time: iso(t) },
       configured: { api_token: Boolean(config.apiToken), access_key: Boolean(config.accessKey) },
+      target_account: targetAccount || null,
       connection: {
         connected: Boolean(config.apiToken) && !servicesEntry.error,
         api_token_configured: Boolean(config.apiToken),
@@ -600,6 +660,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         tasks_on_check: state.stats.tasksOnCheck,
         tasks_ignored: state.stats.tasksIgnored,
         tasks_duplicate: state.stats.tasksDuplicate,
+        tasks_rejected: state.stats.tasksRejected || 0,
         earned_total: roundMoney(state.stats.earnedTotal),
         earned_pending: roundMoney(state.stats.earnedPending),
         polls: state.stats.polls,
@@ -861,6 +922,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
             tasks_on_check: state.stats.tasksOnCheck,
             tasks_ignored: state.stats.tasksIgnored,
             tasks_duplicate: state.stats.tasksDuplicate,
+            tasks_rejected: state.stats.tasksRejected || 0,
             earned_total: roundMoney(state.stats.earnedTotal),
             earned_pending: roundMoney(state.stats.earnedPending),
           },
