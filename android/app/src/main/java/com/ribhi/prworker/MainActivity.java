@@ -533,6 +533,9 @@ public class MainActivity extends AppCompatActivity {
         String serviceName = task.optString("service_name", "");
         String platform = task.optString("platform", "");
         String action = task.optString("action", "");
+        String actionLabel = task.optString("action_label", "");
+        String taskType = task.optString("task_type", "");
+        String targetAccount = task.optString("target_account", account);
         String message = task.optString("message", "");
         String outcome = task.optString("outcome", "");
         String url = task.optString("url", "");
@@ -553,8 +556,11 @@ public class MainActivity extends AppCompatActivity {
 
         TextView title = new TextView(this);
         String svcLabel = serviceName.isEmpty() ? ("خدمة #" + task.optInt("service_id", 0)) : serviceName;
+        String typeText = actionLabel.isEmpty()
+                ? (taskType.isEmpty() ? action : taskType)
+                : actionLabel;
         title.setText("مهمة #" + orderId + " — " + svcLabel
-                + (action.isEmpty() ? "" : " (" + action + ")"));
+                + (typeText.isEmpty() ? "" : " (" + typeText + ")"));
         title.setTextColor(getColor(R.color.text));
         title.setTextSize(14f);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -571,7 +577,8 @@ public class MainActivity extends AppCompatActivity {
         card.addView(header);
 
         TextView meta = new TextView(this);
-        String metaText = "الحساب: @" + account
+        String metaText = "الحساب المستهدف: @" + targetAccount
+                + (taskType.isEmpty() ? "" : "  •  النوع: " + taskType)
                 + "  •  المكافأة: " + formatMoney(reward)
                 + (platform.isEmpty() ? "" : "\nالمنصة: " + platform);
         meta.setText(metaText);
@@ -672,9 +679,11 @@ public class MainActivity extends AppCompatActivity {
         }
         JSONObject summary = accounts.optJSONObject("summary");
         int total = summary != null ? summary.optInt("total", 0) : 0;
+        int eligible = summary != null ? summary.optInt("eligible", 0) : 0;
         int active = summary != null ? summary.optInt("active", 0) : 0;
         int passed = summary != null ? summary.optInt("passed", 0) : 0;
-        tvAccountsSummary.setText("الكل: " + total + " • نشطة: " + active + " • ناجحة: " + passed);
+        tvAccountsSummary.setText("الكل: " + total + " • مفعّل: " + eligible
+                + " • نشط: " + active + " • ناجح: " + passed);
 
         String error = accounts.isNull("error") ? "" : accounts.optString("error", "");
         if (!error.isEmpty()) {
@@ -704,16 +713,30 @@ public class MainActivity extends AppCompatActivity {
                 Object raw = items.opt(i);
                 if (raw instanceof JSONObject) {
                     JSONObject item = (JSONObject) raw;
-                    String username = item.optString("username",
-                            item.optString("account", item.optString("name", "")));
+                    String username = item.optString("target_account",
+                            item.optString("username",
+                                    item.optString("account", item.optString("name", ""))));
                     String platform = item.optString("platform", "");
                     String status = item.optString("status", "");
                     String checkStatus = item.optString("check_status", "");
-                    String line = platform.isEmpty() ? "@" + username : platform + " • @" + username;
-                    String badge = status.isEmpty() && checkStatus.isEmpty()
-                            ? ""
-                            : (" — " + status + (checkStatus.isEmpty() ? "" : " / " + checkStatus));
-                    addAccountRow(0, -1, line + badge, null);
+                    String stateLabel = item.optString("state_label", "");
+                    boolean eligible = item.optBoolean("eligible", false);
+                    JSONObject st = item.optJSONObject("stats");
+                    String line = (eligible ? "✓ " : "! ")
+                            + (platform.isEmpty() ? "@" + username : platform + " • @" + username);
+                    String badge = stateLabel.isEmpty()
+                            ? (status.isEmpty() && checkStatus.isEmpty()
+                                    ? ""
+                                    : (" — " + status + (checkStatus.isEmpty() ? "" : " / " + checkStatus)))
+                            : " — " + stateLabel;
+                    String extra = "\nمهام: " + (st != null ? st.optInt("taken", 0) : 0)
+                            + " • مؤكدة: " + (st != null ? st.optInt("reported", 0) : 0)
+                            + " • فحص: " + (st != null ? st.optInt("on_check", 0) : 0)
+                            + " • فشل: " + (st != null ? st.optInt("failed", 0) : 0)
+                            + " • مكررة: " + (st != null ? st.optInt("duplicates", 0) : 0)
+                            + " • نشطة الآن: " + item.optInt("active_tasks", 0)
+                            + " • أرباح: " + formatMoney(st != null ? st.optDouble("earned_total", 0) : 0);
+                    addAccountRow(0, -1, line + badge + extra, null);
                 } else if (raw instanceof String) {
                     addAccountRow(0, -1, "@" + raw, null);
                 }
@@ -1082,6 +1105,10 @@ public class MainActivity extends AppCompatActivity {
                 return "عامل الجلب متوقف — شغّله أولاً";
             case "task_expired":
                 return "انتهت صلاحية المهمة";
+            case "wrong_target_account":
+                return "المهمة تخص حساباً مستهدفاً آخر — لا يمكن تنفيذها على هذا الحساب";
+            case "task_busy":
+                return "عملية على هذه المهمة قيد التنفيذ بالفعل";
             case "task_not_active":
                 return "المهمة لم تعد نشطة";
             case "task_not_found":

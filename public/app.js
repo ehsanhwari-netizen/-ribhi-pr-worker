@@ -16,6 +16,8 @@
     task_not_found: 'المهمة غير موجودة',
     task_not_active: 'المهمة لم تعد نشطة',
     task_expired: 'انتهت مدة استلام المهمة',
+    wrong_target_account: 'المهمة تخص حساباً مستهدفاً آخر — لا يمكن تنفيذها على هذا الحساب',
+    task_busy: 'عملية على هذه المهمة قيد التنفيذ بالفعل',
     order_not_taken: 'PR.SOCIAL: الطلب لم يعد مُستلَماً من حسابك',
     completion_not_registered: 'PR.SOCIAL: لم يتم تسجيل التأكيد',
     account_not_linked: 'الحساب غير مرتبط بمفتاح PR.SOCIAL',
@@ -345,14 +347,15 @@
   }
 
   function renderTask(task, withActions) {
+    const target = task.target_account || task.account;
     const head = el('div', { class: 'task-head' }, [
-      el('span', { class: 'task-title', text: 'مهمة #' + task.order_id + ' — ' + task.account }),
+      el('span', { class: 'task-title', text: 'مهمة #' + task.order_id + ' — الحساب المستهدف @' + target }),
       statusChip(task),
     ]);
     const metaChildren = [
       el('span', { text: 'المكافأة: ' + fmtMoney(task.reward) }),
       task.service_name ? el('span', { text: task.service_name }) : null,
-      task.action ? el('span', { text: task.action }) : null,
+      task.action || task.task_type ? el('span', { text: 'النوع: ' + (task.action_label || task.action || task.task_type) }) : null,
     ];
     if (task.status === 'taken') {
       metaChildren.push(el('span', { 'data-expires': String(new Date(task.expires_at).getTime()), class: 'countdown', text: 'الوقت المتبقي: ' + fmtCountdown(task.remaining_sec) }));
@@ -406,6 +409,7 @@
     const row = $('accounts-summary');
     row.textContent = '';
     const chips = [
+      ['مفعّل', summary.eligible, 'ok'],
       ['نشط', summary.active, 'ok'],
       ['مؤكد', summary.passed, 'ok'],
       ['قيد الفحص', summary.pending, 'warn'],
@@ -433,10 +437,14 @@
       return;
     }
     for (const account of items.slice(0, 200)) {
-      const statusText = [account.platform, account.status, account.check_status].filter(Boolean).join(' · ');
+      const statusText = [account.platform, account.state_label || account.status, account.check_status].filter(Boolean).join(' · ');
+      const st = account.stats || {};
+      const statsText = 'مهام: ' + (st.taken || 0) + ' · مؤكدة: ' + (st.reported || 0) + ' · فحص: ' + (st.on_check || 0)
+        + ' · فشل: ' + (st.failed || 0) + ' · مكررة: ' + (st.duplicates || 0)
+        + ' · نشطة الآن: ' + (account.active_tasks || 0) + ' · أرباح: ' + fmtMoney(st.earned_total || 0);
       list.appendChild(el('div', { class: 'account-row' }, [
-        el('span', { class: 'account-name', text: '@' + (account.username || account.identity || '—') }),
-        el('span', { class: 'muted small', text: statusText }),
+        el('span', { class: 'account-name', text: (account.eligible ? '✓ ' : '! ') + '@' + (account.target_account || account.username || account.identity || '—') }),
+        el('span', { class: 'muted small', text: statusText + ' — ' + statsText }),
       ]));
     }
   }
