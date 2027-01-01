@@ -720,9 +720,9 @@ public class MainActivity extends AppCompatActivity {
                     String status = item.optString("status", "");
                     String checkStatus = item.optString("check_status", "");
                     String stateLabel = item.optString("state_label", "");
-                    boolean eligible = item.optBoolean("eligible", false);
+                    boolean accountEligible = item.optBoolean("eligible", false);
                     JSONObject st = item.optJSONObject("stats");
-                    String line = (eligible ? "✓ " : "! ")
+                    String line = (accountEligible ? "✓ " : "! ")
                             + (platform.isEmpty() ? "@" + username : platform + " • @" + username);
                     String badge = stateLabel.isEmpty()
                             ? (status.isEmpty() && checkStatus.isEmpty()
