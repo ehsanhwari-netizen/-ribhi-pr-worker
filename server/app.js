@@ -522,11 +522,14 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
 
   function applyReportResult(task, item, data) {
     task.updated_at = now();
+    const previous = task.status;
     if (item && item.ok === true) {
       if (String(item.status || '') === 'on_check') {
         if (task.status !== 'on_check') {
           state.stats.tasksOnCheck += 1;
           state.stats.earnedPending = roundMoney(state.stats.earnedPending + task.reward);
+          bumpAccount(task.account, 'on_check');
+          bumpAccount(task.account, 'earned_pending', task.reward);
         }
         task.status = 'on_check';
         task.outcome = 'on_check';
@@ -534,6 +537,11 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       } else {
         state.stats.tasksReported += 1;
         state.stats.earnedTotal = roundMoney(state.stats.earnedTotal + task.reward);
+        bumpAccount(task.account, 'reported');
+        bumpAccount(task.account, 'earned_total', task.reward);
+        if (previous === 'on_check') {
+          bumpAccount(task.account, 'earned_pending', -task.reward);
+        }
         task.status = 'reported';
         task.outcome = 'settled';
         task.message = 'تم التأكيد والاحتساب';
@@ -546,11 +554,15 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       task.status = 'expired';
       task.outcome = 'expired';
       task.message = 'انتهت صلاحية المهمة';
+      bumpAccount(task.account, 'expired');
+      if (previous === 'on_check') bumpAccount(task.account, 'earned_pending', -task.reward);
       rememberClosed(task);
     } else if (code === 'completion_not_registered') {
       task.status = 'failed';
       task.outcome = 'completion_not_registered';
       task.message = 'لم يعد الطلب يقبل التأكيد';
+      bumpAccount(task.account, 'failed');
+      if (previous === 'on_check') bumpAccount(task.account, 'earned_pending', -task.reward);
       rememberClosed(task);
     } else {
       task.outcome = code;
@@ -560,11 +572,14 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
 
   function applyCheckResult(task, data) {
     task.updated_at = now();
+    const previous = task.status;
     const status = String(data.status || '');
     if (status === 'on_check') {
       if (task.status !== 'on_check') {
         state.stats.tasksOnCheck += 1;
         state.stats.earnedPending = roundMoney(state.stats.earnedPending + task.reward);
+        bumpAccount(task.account, 'on_check');
+        bumpAccount(task.account, 'earned_pending', task.reward);
       }
       task.status = 'on_check';
       task.outcome = 'on_check';
@@ -575,11 +590,16 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       task.status = 'failed';
       task.outcome = status || 'failed';
       task.message = 'لم يتم احتساب المهمة';
+      bumpAccount(task.account, 'failed');
+      if (previous === 'on_check') bumpAccount(task.account, 'earned_pending', -task.reward);
       rememberClosed(task);
       return;
     }
     state.stats.tasksReported += 1;
     state.stats.earnedTotal = roundMoney(state.stats.earnedTotal + task.reward);
+    bumpAccount(task.account, 'reported');
+    bumpAccount(task.account, 'earned_total', task.reward);
+    if (previous === 'on_check') bumpAccount(task.account, 'earned_pending', -task.reward);
     task.status = 'reported';
     task.outcome = 'settled';
     task.message = 'تم التأكيد والاحتساب';
@@ -594,7 +614,19 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     state.stats.polls += 1;
     try {
       expireTasks();
-      const serviceEntry = await refreshServices(false);
+      const [serviceEntry, accountEntry] = await Promise.all([refreshServices(false), refreshAccounts(false)]);
+      if (!state.running) return { ok: false, error: 'worker_stopped' };
+      const accountItems = accountEntry.data && Array.isArray(accountEntry.data.items) ? accountEntry.data.items : [];
+      const eligibleAccounts = new Map();
+      for (const account of accountItems) {
+        const eligibility = accountEligibility(account);
+        const name = accountName(account);
+        if (eligibility.eligible && name) eligibleAccounts.set(normalizeKey(name), account);
+      }
+      const accountContext = {
+        accountsAvailable: !accountEntry.error && Boolean(accountEntry.data),
+        eligibleAccounts,
+      };
       const services = Array.isArray(serviceEntry.data) ? serviceEntry.data : [];
       const targets = state.selectedServices
         .map((id) => services.find((service) => Number(service.service_id) === Number(id)))
@@ -612,21 +644,27 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         const serviceId = Number(service.service_id);
         const cooldownUntil = state.cooldowns.get(serviceId);
         if (cooldownUntil && cooldownUntil > now()) continue;
+        if (!state.running) break;
         try {
           const data = await client.getOrders(serviceId, 1);
+          if (!state.running) break;
           polled += 1;
+          let serviceIssued = 0;
           const orders = Array.isArray(data.orders) ? data.orders : [];
           const ttl = Number(data.ttl) || 600;
           for (const order of orders) {
-            const outcome = addTask(order, service, ttl);
-            if (outcome === 'issued') issued += 1;
-            else if (outcome === 'duplicate') duplicates += 1;
-            else if (outcome === 'rejected') rejected += 1;
+            if (!state.running) break;
+            const outcome = addTask(order, service, ttl, accountContext);
+            if (outcome === 'issued') serviceIssued += 1;
+            const outcomeForStats = outcome;
+            if (outcomeForStats === 'issued') issued += 1;
+            else if (outcomeForStats === 'duplicate') duplicates += 1;
+            else if (outcomeForStats === 'rejected') rejected += 1;
           }
           if (!orders.length) {
             const wait = Math.max(5, Number(data.retry_after) || 60);
             state.cooldowns.set(serviceId, now() + wait * 1000);
-          } else if (!issued && (duplicates || rejected)) {
+          } else if (!serviceIssued && (duplicates || rejected)) {
             // The provider only returned a previously closed order; back off
             // instead of hammering getOrders every cycle.
             const wait = Math.max(15, Number(data.retry_after) || 60);
