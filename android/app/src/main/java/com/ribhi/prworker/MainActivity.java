@@ -1138,13 +1138,9 @@ public class MainActivity extends AppCompatActivity {
             case "task_expired":
                 return "انتهت صلاحية المهمة";
             case "wrong_target_account":
-                return "تأكيد التنفيذ مطلوب قبل إرسال Report/Check";
-            }
-            if ("execution_confirmation_required".equals(code)) {
-                return "تأكيد التنفيذ مطلوب — نفّذ المهمة فعلياً ثم اضغط تأكيد الإنجاز";
-            }
-            if ("wrong_target_account".equals(code)) {
                 return "المهمة تخص حساباً مستهدفاً آخر — لا يمكن تنفيذها على هذا الحساب";
+            case "execution_confirmation_required":
+                return "تأكيد التنفيذ مطلوب — نفّذ المهمة فعلياً ثم اضغط تأكيد الإنجاز";
             case "task_busy":
                 return "عملية على هذه المهمة قيد التنفيذ بالفعل";
             case "task_not_active":
