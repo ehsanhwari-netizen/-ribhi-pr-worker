@@ -55,6 +55,7 @@ const config = {
   accessKey: ACCESS_KEY,
   pollIntervalMs: 60000,
   defaultServiceIds: [],
+  orderBatchSize: 200,
   requestTimeoutMs: 5000,
 };
 

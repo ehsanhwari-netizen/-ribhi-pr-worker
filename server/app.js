@@ -8,7 +8,8 @@ const { validateOrderTarget } = require('../lib/task-rules');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const CACHE_TTL_MS = 20000;
-const MAX_TASKS = 100;
+const MAX_TASKS = 200;
+const MAX_ORDER_BATCH_SIZE = 200;
 const MAX_EVENTS = 60;
 const MAX_BODY_BYTES = 64 * 1024;
 const VERSION = '1.0.0';
@@ -147,6 +148,10 @@ function readJsonBody(req) {
 }
 
 function createApp({ config, client, now = () => Date.now(), logger = console }) {
+  const orderBatchSize = Math.min(
+    MAX_ORDER_BATCH_SIZE,
+    Math.max(1, Number(config.orderBatchSize) || MAX_ORDER_BATCH_SIZE),
+  );
   const state = {
     running: false,
     selectedServices: [],
@@ -646,7 +651,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         if (cooldownUntil && cooldownUntil > now()) continue;
         if (!state.running) break;
         try {
-          const data = await client.getOrders(serviceId, 1);
+          const data = await client.getOrders(serviceId, orderBatchSize);
           if (!state.running) break;
           polled += 1;
           let serviceIssued = 0;

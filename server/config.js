@@ -25,6 +25,8 @@ const config = {
   accessKey: process.env.RIBHI_ACCESS_KEY || '',
   pollIntervalMs: parsePositiveInt(process.env.RIBHI_POLL_INTERVAL_MS, 60000),
   defaultServiceIds: parseServiceIds(process.env.RIBHI_DEFAULT_SERVICE_IDS),
+  // Official getOrders accepts up to 200 orders per service request.
+  orderBatchSize: Math.min(200, parsePositiveInt(process.env.RIBHI_ORDER_BATCH_SIZE, 200)),
   requestTimeoutMs: parsePositiveInt(process.env.RIBHI_UPSTREAM_TIMEOUT_MS, 20000),
 };
 

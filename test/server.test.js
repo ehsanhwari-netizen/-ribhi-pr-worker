@@ -81,6 +81,7 @@ async function startServer(options = {}) {
     accessKey: ACCESS_KEY,
     pollIntervalMs: 60000,
     defaultServiceIds: [],
+    orderBatchSize: 200,
     requestTimeoutMs: 5000,
   };
   const client = createClient({ apiBase: 'https://api.pr.social/api/v1', apiToken: API_TOKEN, fetchImpl: upstream.fetchImpl, timeoutMs: 5000 });
@@ -204,7 +205,7 @@ test('full task lifecycle: start, poll, report, check, ignore, stop and stats', 
     assert.equal(poll.status, 200);
     assert.equal(poll.json.result.issued, 3);
     const getOrdersCall = ctx.upstream.calls.find((c) => c.path === '/api/v1/getOrders');
-    assert.deepEqual(getOrdersCall.body, { service_id: 2, count: 1 });
+    assert.deepEqual(getOrdersCall.body, { service_id: 2, count: 200 });
     assert.equal(poll.json.status.tasks.active.length, 3);
 
     const report = await ctx.call('/api/tasks/1001/delaro4444/report', { method: 'POST', body: {} });

@@ -49,6 +49,7 @@ checkServices().catch(console.error);
 | `RIBHI_ACCESS_KEY` | نعم | مفتاح وصول خاص من اختيارك (12+ حرفاً) يستخدمه تطبيق RIBHI ولوحة الويب |
 | `RIBHI_POLL_INTERVAL_MS` | لا | فترة الجلب التلقائي بالمللي ثانية (افتراضي 60000) |
 | `RIBHI_DEFAULT_SERVICE_IDS` | لا | معرفات خدمات مصرح بها افتراضياً مثل `2,5` |
+| `RIBHI_ORDER_BATCH_SIZE` | لا | عدد المهام المطلوبة لكل خدمة في `getOrders` (افتراضي 200، والحد الأقصى 200 وفق واجهة PR.SOCIAL) |
 | `RIBHI_UPSTREAM_TIMEOUT_MS` | لا | مهلة الاتصال بـ PR.SOCIAL (افتراضي 20000) |
 | `PORT` / `HOST` | لا | يوفرهما تشغيل الاستضافة عادةً |
 
