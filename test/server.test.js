@@ -50,6 +50,19 @@ function createFakeUpstream() {
     if (path === '/api/v1/accounts/add' && method === 'POST') {
       return respond({ ok: true, added: body.usernames });
     }
+    if (path === '/api/v1/accounts/limits' && method === 'GET') {
+      return respond({
+        ok: true,
+        limited: false,
+        accounts: upstream.limits || [{
+          username: 'delaro4444',
+          like: { hour: { used: 3, cap: 40 }, day: { used: 10, cap: 200 }, wait: 0, limit: 'pace' },
+          follow: { hour: { used: 1, cap: 20 }, day: { used: 4, cap: 100 }, wait: 15, limit: 'pace' },
+          warmup: true,
+        }],
+        more: false,
+      });
+    }
     if (path === '/api/v1/getOrders' && method === 'POST') {
       if (upstream.getOrdersError) return respond({ error: upstream.getOrdersError, retry_after: 45 }, 429);
       const serviceId = Number(body.service_id);
@@ -208,13 +221,13 @@ test('full task lifecycle: start, poll, report, check, ignore, stop and stats', 
     assert.deepEqual(getOrdersCall.body, { service_id: 2, count: 200 });
     assert.equal(poll.json.status.tasks.active.length, 3);
 
-    const report = await ctx.call('/api/tasks/1001/delaro4444/report', { method: 'POST', body: {} });
+    const report = await ctx.call('/api/tasks/1001/delaro4444/report', { method: 'POST', body: { executed: true, account: 'delaro4444' } });
     assert.equal(report.status, 200);
     assert.equal(report.json.task.status, 'on_check');
     const reportCall = ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').pop();
     assert.deepEqual(reportCall.body, { reports: [{ order_id: 1001, account: 'delaro4444' }] });
 
-    const check = await ctx.call('/api/tasks/1002/delaro4444/check', { method: 'POST', body: {} });
+    const check = await ctx.call('/api/tasks/1002/delaro4444/check', { method: 'POST', body: { executed: true, account: 'delaro4444' } });
     assert.equal(check.status, 200);
     assert.equal(check.json.task.status, 'on_check');
 
@@ -254,12 +267,12 @@ test('report handling covers settled, order_not_taken and completion_not_registe
     await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
 
     ctx.upstream.reportHandler = () => ({ results: [{ order_id: 2001, ok: true, status: 'settled' }] });
-    const settled = await ctx.call('/api/tasks/2001/delaro4444/report', { method: 'POST', body: {} });
+    const settled = await ctx.call('/api/tasks/2001/delaro4444/report', { method: 'POST', body: { executed: true } });
     assert.equal(settled.json.task.status, 'reported');
     assert.equal(settled.json.task.outcome, 'settled');
 
     ctx.upstream.reportHandler = () => ({ results: [{ order_id: 2002, ok: false, error: 'order_not_taken' }] });
-    const failed = await ctx.call('/api/tasks/2002/delaro4444/report', { method: 'POST', body: {} });
+    const failed = await ctx.call('/api/tasks/2002/delaro4444/report', { method: 'POST', body: { executed: true } });
     assert.equal(failed.json.task.status, 'expired');
 
     const status = await ctx.call('/api/status');
@@ -468,7 +481,7 @@ test('all linked active accounts are managed independently and wrong-account or 
 
     const reportsBefore = ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length;
     const wrong = await ctx.call(`/api/tasks/700001/${encodeURIComponent('second_acc')}/report`, {
-      method: 'POST', body: { completed: true, account: 'second_acc' },
+      method: 'POST', body: { executed: true, completed: true, account: 'second_acc' },
     });
     assert.equal(wrong.status, 409);
     assert.equal(wrong.json.error, 'wrong_target_account');
@@ -481,11 +494,11 @@ test('all linked active accounts are managed independently and wrong-account or 
       return { results: [{ order_id: 700001, ok: true, status: 'on_check' }] };
     };
     const first = ctx.call(`/api/tasks/700001/${encodeURIComponent('delaro4444')}/report`, {
-      method: 'POST', body: { completed: true, account: 'delaro4444' },
+      method: 'POST', body: { executed: true, completed: true, account: 'delaro4444' },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     const busy = await ctx.call(`/api/tasks/700001/${encodeURIComponent('delaro4444')}/report`, {
-      method: 'POST', body: { completed: true, account: 'delaro4444' },
+      method: 'POST', body: { executed: true, completed: true, account: 'delaro4444' },
     });
     releaseReport();
     const done = await first;

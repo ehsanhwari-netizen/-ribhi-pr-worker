@@ -736,12 +736,27 @@ public class MainActivity extends AppCompatActivity {
                             + " • مكررة: " + (st != null ? st.optInt("duplicates", 0) : 0)
                             + " • نشطة الآن: " + item.optInt("active_tasks", 0)
                             + " • أرباح: " + formatMoney(st != null ? st.optDouble("earned_total", 0) : 0);
+                    JSONObject limits = item.optJSONObject("limits");
+                    if (limits != null) {
+                        JSONObject like = limits.optJSONObject("like");
+                        JSONObject follow = limits.optJSONObject("follow");
+                        extra += "\nحدود الإعجاب: " + limitLine(like)
+                                + " • حدود المتابعة: " + limitLine(follow);
+                    }
                     addAccountRow(0, -1, line + badge + extra, null);
                 } else if (raw instanceof String) {
                     addAccountRow(0, -1, "@" + raw, null);
                 }
             }
         }
+    }
+
+    private String limitLine(JSONObject limit) {
+        if (limit == null) return "—";
+        int wait = limit.optInt("wait", 0);
+        String state = limit.optString("limit", "");
+        if (wait > 0) return "انتظار " + wait + " ث" + (state.isEmpty() ? "" : " (" + state + ")");
+        return state.isEmpty() ? "متاح الآن" : "متاح الآن (" + state + ")";
     }
 
     private void addAccountRow(int orderId, int index, String text, String badge) {
@@ -868,7 +883,15 @@ public class MainActivity extends AppCompatActivity {
                     .show();
             return;
         }
-        sendTaskAction(orderId, account, action);
+        String title = "report".equals(action) ? "تأكيد الإنجاز" : "فحص الحالة";
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage("هل نفّذت المهمة #" + orderId + " فعلياً على الحساب @" + account
+                        + "؟\n\nسيُرسل التأكيد إلى PR.SOCIAL كتنفيذ حقيقي.")
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("نعم، نفّذت", (dialog, which) ->
+                        sendTaskAction(orderId, account, action))
+                .show();
     }
 
     private void sendTaskAction(final int orderId, final String account, final String action) {
@@ -881,7 +904,16 @@ public class MainActivity extends AppCompatActivity {
             label = "التجاهل";
         }
         String path = "/api/tasks/" + orderId + "/" + Uri.encode(account) + "/" + action;
-        callApi("POST", path, new JSONObject(), new ApiCallback() {
+        JSONObject body = new JSONObject();
+        try {
+            if (!"ignore".equals(action)) {
+                body.put("executed", true);
+                body.put("account", account);
+            }
+        } catch (Exception ignored) {
+            // never happens
+        }
+        callApi("POST", path, body, new ApiCallback() {
             @Override
             public void onSuccess(JSONObject data) {
                 Toast.makeText(MainActivity.this, "تم: " + label, Toast.LENGTH_SHORT).show();
@@ -1106,6 +1138,12 @@ public class MainActivity extends AppCompatActivity {
             case "task_expired":
                 return "انتهت صلاحية المهمة";
             case "wrong_target_account":
+                return "تأكيد التنفيذ مطلوب قبل إرسال Report/Check";
+            }
+            if ("execution_confirmation_required".equals(code)) {
+                return "تأكيد التنفيذ مطلوب — نفّذ المهمة فعلياً ثم اضغط تأكيد الإنجاز";
+            }
+            if ("wrong_target_account".equals(code)) {
                 return "المهمة تخص حساباً مستهدفاً آخر — لا يمكن تنفيذها على هذا الحساب";
             case "task_busy":
                 return "عملية على هذه المهمة قيد التنفيذ بالفعل";

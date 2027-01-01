@@ -20,6 +20,7 @@
     task_busy: 'عملية على هذه المهمة قيد التنفيذ بالفعل',
     order_not_taken: 'PR.SOCIAL: الطلب لم يعد مُستلَماً من حسابك',
     completion_not_registered: 'PR.SOCIAL: لم يتم تسجيل التأكيد',
+    execution_confirmation_required: 'يجب تأكيد أنك نفّذت المهمة فعلياً على الحساب المستهدف أولاً',
     account_not_linked: 'الحساب غير مرتبط بمفتاح PR.SOCIAL',
     account_check_pending: 'الحساب قيد فحص PR.SOCIAL',
     account_check_failed: 'لم يجتز الحساب فحص PR.SOCIAL',
@@ -370,9 +371,19 @@
       const account = task.account;
       const act = (action) => async (event) => {
         if (action === 'ignore' && !window.confirm('تجاهل المهمة #' + orderId + '؟')) return;
+        if (action === 'report' || action === 'check') {
+          const label = action === 'report' ? 'تأكيد الإنجاز' : 'فحص التأكيد';
+          const ok = window.confirm(
+            'هل نفّذت المهمة #' + orderId + ' فعلياً على الحساب @' + account
+            + ' (' + (task.task_type || task.action || '') + ')'
+            + '؟\n\nسيُرسل ' + label + ' إلى PR.SOCIAL كتأكيد تنفيذ حقيقي.',
+          );
+          if (!ok) return;
+        }
         event.target.disabled = true;
         try {
-          await api('/api/tasks/' + orderId + '/' + encodeURIComponent(account) + '/' + action, { method: 'POST', body: {} });
+          const body = action === 'ignore' ? {} : { executed: true, account };
+          await api('/api/tasks/' + orderId + '/' + encodeURIComponent(account) + '/' + action, { method: 'POST', body });
         } catch (err) {
           window.alert(errorText(err.code, err.data));
         }
