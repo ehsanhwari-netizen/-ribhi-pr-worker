@@ -438,9 +438,9 @@ test('all linked active accounts are managed independently and wrong-account or 
 
     const started = await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [1, 2] } });
     assert.equal(started.status, 200);
-    assert.equal(started.json.status.accounts.summary.total, 3);
-    assert.equal(started.json.status.accounts.summary.eligible, 2);
-    const byName = Object.fromEntries(started.json.status.accounts.items.map((a) => [a.target_account, a]));
+    assert.equal(started.json.accounts.summary.total, 3);
+    assert.equal(started.json.accounts.summary.eligible, 2);
+    const byName = Object.fromEntries(started.json.accounts.items.map((a) => [a.target_account, a]));
     assert.equal(byName.delaro4444.eligible, true);
     assert.equal(byName.second_acc.eligible, true);
     assert.equal(byName.paused_acc.eligible, false);
