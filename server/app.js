@@ -724,9 +724,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       refreshAccounts(force),
     ]);
     const services = Array.isArray(servicesEntry.data) ? servicesEntry.data : [];
-    const accountItems = accountsEntry.data && Array.isArray(accountsEntry.data.items)
-      ? accountsEntry.data.items
-      : [];
+    const accounts = shapeAccounts(accountsEntry);
     const tasks = [...state.tasks.values()]
       .sort((a, b) => b.taken_at - a.taken_at)
       .map(viewTask);
@@ -771,11 +769,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         delay: Number(service.delay) || 0,
       })),
       services_error: servicesEntry.error,
-      accounts: {
-        items: accountItems,
-        summary: summarizeAccounts(accountItems, accountsEntry.data ? accountsEntry.data.total : 0),
-        error: accountsEntry.error,
-      },
+      accounts,
       tasks: { active, recent: tasks.slice(0, 25) },
       stats: {
         tasks_taken: state.stats.tasksTaken,
@@ -829,56 +823,76 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     expireTasks();
     const key = taskKey(orderId, account);
     const task = state.tasks.get(key);
-    if (!task) throw new HttpError(404, 'task_not_found');
+    if (!task) {
+      const other = [...state.tasks.values()].find((item) => item.order_id === Number(orderId));
+      if (other) {
+        throw new HttpError(409, 'wrong_target_account', {
+          target_account: other.account,
+          provided_account: account,
+        });
+      }
+      throw new HttpError(404, 'task_not_found');
+    }
     if (task.status === 'reported' || task.status === 'on_check' || task.status === 'ignored') {
       return viewTask(task);
     }
     if (task.status !== 'taken') {
       throw new HttpError(409, 'task_not_active', { task_status: task.status });
     }
-    if (action === 'report') {
-      if (task.expires_at <= now()) {
-        task.status = 'expired';
-        task.outcome = 'expired';
-        task.updated_at = now();
-        throw new HttpError(409, 'task_expired');
+    if (task.busy) throw new HttpError(409, 'task_busy', { task_busy: task.busy });
+    task.busy = action;
+    try {
+      if (action === 'report') {
+        if (task.expires_at <= now()) {
+          task.status = 'expired';
+          task.outcome = 'expired';
+          task.updated_at = now();
+          bumpAccount(task.account, 'expired');
+          rememberClosed(task);
+          throw new HttpError(409, 'task_expired');
+        }
+        const data = await client.report([{ order_id: task.order_id, account: task.account }]);
+        const item = Array.isArray(data.results) ? data.results[0] : null;
+        applyReportResult(task, item, data);
+        pushEvent('task_reported', `تم تأكيد المهمة #${task.order_id} للحساب ${task.account}`, {
+          order_id: task.order_id,
+          outcome: task.outcome,
+        });
+        return viewTask(task);
       }
-      const data = await client.report([{ order_id: task.order_id, account: task.account }]);
-      const item = Array.isArray(data.results) ? data.results[0] : null;
-      applyReportResult(task, item, data);
-      pushEvent('task_reported', `تم تأكيد المهمة #${task.order_id} للحساب ${task.account}`, {
+      if (action === 'check') {
+        if (task.expires_at <= now()) {
+          task.status = 'expired';
+          task.outcome = 'expired';
+          task.updated_at = now();
+          bumpAccount(task.account, 'expired');
+          rememberClosed(task);
+          throw new HttpError(409, 'task_expired');
+        }
+        const data = await client.check(task.order_id, task.account);
+        applyCheckResult(task, data);
+        pushEvent('task_reported', `تم إرسال تأكيد المهمة #${task.order_id} للحساب ${task.account}`, {
+          order_id: task.order_id,
+          outcome: task.outcome,
+        });
+        return viewTask(task);
+      }
+      const data = await client.ignore(task.order_id, task.account);
+      if (data && data.error) throw new PrSocialError(data.error, data);
+      task.status = 'ignored';
+      task.outcome = 'ignored';
+      task.message = 'تم تجاهل المهمة';
+      task.updated_at = now();
+      rememberClosed(task);
+      state.stats.tasksIgnored += 1;
+      bumpAccount(task.account, 'ignored');
+      pushEvent('task_ignored', `تم تجاهل المهمة #${task.order_id} للحساب ${task.account}`, {
         order_id: task.order_id,
-        outcome: task.outcome,
       });
       return viewTask(task);
+    } finally {
+      delete task.busy;
     }
-    if (action === 'check') {
-      if (task.expires_at <= now()) {
-        task.status = 'expired';
-        task.outcome = 'expired';
-        task.updated_at = now();
-        throw new HttpError(409, 'task_expired');
-      }
-      const data = await client.check(task.order_id, task.account);
-      applyCheckResult(task, data);
-      pushEvent('task_reported', `تم إرسال تأكيد المهمة #${task.order_id} للحساب ${task.account}`, {
-        order_id: task.order_id,
-        outcome: task.outcome,
-      });
-      return viewTask(task);
-    }
-    const data = await client.ignore(task.order_id, task.account);
-    if (data && data.error) throw new PrSocialError(data.error, data);
-    task.status = 'ignored';
-    task.outcome = 'ignored';
-    task.message = 'تم تجاهل المهمة';
-    task.updated_at = now();
-    rememberClosed(task);
-    state.stats.tasksIgnored += 1;
-    pushEvent('task_ignored', `تم تجاهل المهمة #${task.order_id} للحساب ${task.account}`, {
-      order_id: task.order_id,
-    });
-    return viewTask(task);
   }
 
   async function addAccounts(body) {
@@ -898,14 +912,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     return {
       ok: true,
       result,
-      accounts: {
-        items: accountsEntry.data ? accountsEntry.data.items : [],
-        summary: summarizeAccounts(
-          accountsEntry.data && Array.isArray(accountsEntry.data.items) ? accountsEntry.data.items : [],
-          accountsEntry.data ? accountsEntry.data.total : 0,
-        ),
-        error: accountsEntry.error,
-      },
+      accounts: shapeAccounts(accountsEntry),
     };
   }
 
