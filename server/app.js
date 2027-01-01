@@ -12,7 +12,7 @@ const MAX_TASKS = 200;
 const MAX_ORDER_BATCH_SIZE = 200;
 const MAX_EVENTS = 60;
 const MAX_BODY_BYTES = 64 * 1024;
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 const STATIC_FILES = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
@@ -183,6 +183,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       health: null,
       services: null,
       accounts: null,
+      limits: null,
     },
   };
 
@@ -329,6 +330,50 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     }
   }
 
+  async function refreshLimits(force) {
+    const cached = state.cache.limits;
+    if (!force && cached && now() - cached.at < CACHE_TTL_MS) return cached;
+    if (!config.apiToken) {
+      const entry = { at: now(), data: null, error: 'api_token_missing' };
+      state.cache.limits = entry;
+      return entry;
+    }
+    try {
+      const items = [];
+      let limited = false;
+      let more = false;
+      for (let page = 1; page <= 5; page += 1) {
+        const data = await client.accountLimits({ page });
+        const list = Array.isArray(data.accounts) ? data.accounts : [];
+        items.push(...list);
+        limited = limited || data.limited === true;
+        more = data.more === true;
+        if (!more || !list.length) break;
+      }
+      const entry = { at: now(), data: { limited, accounts: items, more }, error: null };
+      state.cache.limits = entry;
+      return entry;
+    } catch (err) {
+      const entry = {
+        at: now(),
+        data: cached ? cached.data : null,
+        error: err instanceof PrSocialError ? err.code : 'upstream_error',
+      };
+      state.cache.limits = entry;
+      return entry;
+    }
+  }
+
+  function limitsByName(entry) {
+    const map = new Map();
+    const items = entry && entry.data && Array.isArray(entry.data.accounts) ? entry.data.accounts : [];
+    for (const item of items) {
+      const name = normalizeKey(item && (item.username || item.account || item.target_account));
+      if (name) map.set(name, item);
+    }
+    return map;
+  }
+
   function summarizeAccounts(items, total) {
     const summary = { total: Number(total) || items.length, eligible: 0, active: 0, passed: 0, pending: 0, failed: 0, skipped: 0, unchecked: 0 };
     for (const account of items) {
@@ -344,11 +389,13 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     return summary;
   }
 
-  function shapeAccounts(entry) {
+  function shapeAccounts(entry, limitsEntry) {
     const rawItems = entry.data && Array.isArray(entry.data.items) ? entry.data.items : [];
+    const limitMap = limitsByName(limitsEntry);
     const items = rawItems.map((account) => {
       const name = accountName(account);
       const eligibility = accountEligibility(account);
+      const limit = limitMap.get(normalizeKey(name)) || null;
       let activeTasks = 0;
       for (const task of state.tasks.values()) {
         if (normalizeKey(task.account) === normalizeKey(name) && (task.status === 'taken' || task.status === 'on_check')) {
@@ -362,12 +409,17 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         eligibility_reason: eligibility.reason,
         state_label: accountStateLabel(account, eligibility),
         active_tasks: activeTasks,
+        limits: limit,
         stats: accountStatsView(name),
       };
     });
     return {
       items,
       summary: summarizeAccounts(items, entry.data ? entry.data.total : 0),
+      limits_summary: {
+        limited: Boolean(limitsEntry && limitsEntry.data && limitsEntry.data.limited),
+        error: limitsEntry ? limitsEntry.error : null,
+      },
       error: entry.error,
     };
   }
@@ -723,13 +775,14 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
 
   async function buildStatus(force) {
     expireTasks();
-    const [health, servicesEntry, accountsEntry] = await Promise.all([
+    const [health, servicesEntry, accountsEntry, limitsEntry] = await Promise.all([
       refreshHealth(force),
       refreshServices(force),
       refreshAccounts(force),
+      refreshLimits(force),
     ]);
     const services = Array.isArray(servicesEntry.data) ? servicesEntry.data : [];
-    const accounts = shapeAccounts(accountsEntry);
+    const accounts = shapeAccounts(accountsEntry, limitsEntry);
     const tasks = [...state.tasks.values()]
       .sort((a, b) => b.taken_at - a.taken_at)
       .map(viewTask);
@@ -824,7 +877,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     return buildStatus(false);
   }
 
-  async function taskAction(orderId, account, action) {
+  async function taskAction(orderId, account, action, body = {}) {
     expireTasks();
     const key = taskKey(orderId, account);
     const task = state.tasks.get(key);
@@ -845,6 +898,17 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       throw new HttpError(409, 'task_not_active', { task_status: task.status });
     }
     if (task.busy) throw new HttpError(409, 'task_busy', { task_busy: task.busy });
+    if (action === 'report' || action === 'check') {
+      if (body.executed !== true) {
+        throw new HttpError(400, 'execution_confirmation_required', { action });
+      }
+      if (body.account && normalizeKey(body.account) !== normalizeKey(task.account)) {
+        throw new HttpError(409, 'wrong_target_account', {
+          target_account: task.account,
+          provided_account: body.account,
+        });
+      }
+    }
     task.busy = action;
     try {
       if (action === 'report') {
@@ -912,12 +976,12 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     if (!usernames.length) throw new HttpError(400, 'usernames_required');
     if (usernames.length > 1000) throw new HttpError(400, 'too_many_accounts');
     const result = await client.accountsAdd(platform, usernames);
-    const accountsEntry = await refreshAccounts(true);
+    const [accountsEntry, limitsEntry] = await Promise.all([refreshAccounts(true), refreshLimits(true)]);
     pushEvent('accounts_added', `تمت إضافة/تحديث حسابات ${platform}`, { platform });
     return {
       ok: true,
       result,
-      accounts: shapeAccounts(accountsEntry),
+      accounts: shapeAccounts(accountsEntry, limitsEntry),
     };
   }
 
@@ -1030,13 +1094,20 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         return;
       }
       if (pathname === '/api/accounts' && method === 'GET') {
-        const entry = await refreshAccounts(true);
+        const [entry, limitsEntry] = await Promise.all([refreshAccounts(true), refreshLimits(true)]);
         if (entry.error) throw new HttpError(502, entry.error);
-        const data = entry.data || { items: [], total: 0 };
+        const shaped = shapeAccounts(entry, limitsEntry);
         sendJson(res, 200, {
-          items: data.items,
-          summary: summarizeAccounts(data.items, data.total),
+          items: shaped.items,
+          summary: shaped.summary,
+          limits_summary: shaped.limits_summary,
         });
+        return;
+      }
+      if (pathname === '/api/accounts/limits' && method === 'GET') {
+        const entry = await refreshLimits(true);
+        if (entry.error) throw new HttpError(502, entry.error);
+        sendJson(res, 200, entry.data || { limited: false, accounts: [], more: false });
         return;
       }
       if (pathname === '/api/accounts/add' && method === 'POST') {
@@ -1090,7 +1161,8 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         } catch {
           throw new HttpError(400, 'account_identity_invalid');
         }
-        const task = await taskAction(Number(taskMatch[1]), account, taskMatch[3]);
+        const body = await readJsonBody(req);
+        const task = await taskAction(Number(taskMatch[1]), account, taskMatch[3], body);
         sendJson(res, 200, { ok: true, task });
         return;
       }
