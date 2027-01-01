@@ -161,6 +161,7 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     // expired, reported, failed). It is never trimmed with state.tasks so a
     // task the API keeps returning can never be shown or processed as new.
     closedOrders: new Map(),
+    accountStats: new Map(),
     events: [],
     stats: {
       tasksTaken: 0,
@@ -179,6 +180,49 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       accounts: null,
     },
   };
+
+  function accountStat(name) {
+    const key = normalizeKey(name);
+    if (!state.accountStats.has(key)) {
+      state.accountStats.set(key, {
+        taken: 0,
+        reported: 0,
+        on_check: 0,
+        ignored: 0,
+        failed: 0,
+        expired: 0,
+        rejected: 0,
+        duplicates: 0,
+        earned_total: 0,
+        earned_pending: 0,
+        last_task_at: null,
+      });
+    }
+    return state.accountStats.get(key);
+  }
+
+  function bumpAccount(name, field, delta = 1) {
+    if (!name) return;
+    const stats = accountStat(name);
+    stats[field] = (stats[field] || 0) + delta;
+  }
+
+  function accountStatsView(name) {
+    const stats = accountStat(name);
+    return {
+      taken: stats.taken,
+      reported: stats.reported,
+      on_check: stats.on_check,
+      ignored: stats.ignored,
+      failed: stats.failed,
+      expired: stats.expired,
+      rejected: stats.rejected,
+      duplicates: stats.duplicates,
+      earned_total: roundMoney(stats.earned_total),
+      earned_pending: roundMoney(stats.earned_pending),
+      last_task_at: iso(stats.last_task_at),
+    };
+  }
 
   function pushEvent(kind, message, extra = {}) {
     state.events.unshift({
@@ -281,8 +325,9 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
   }
 
   function summarizeAccounts(items, total) {
-    const summary = { total: Number(total) || items.length, active: 0, passed: 0, pending: 0, failed: 0, skipped: 0, unchecked: 0 };
+    const summary = { total: Number(total) || items.length, eligible: 0, active: 0, passed: 0, pending: 0, failed: 0, skipped: 0, unchecked: 0 };
     for (const account of items) {
+      if (account.eligible) summary.eligible += 1;
       if (account.status === 'active') summary.active += 1;
       const check = account.check_status;
       if (check === 'passed') summary.passed += 1;
@@ -292,6 +337,34 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       else summary.unchecked += 1;
     }
     return summary;
+  }
+
+  function shapeAccounts(entry) {
+    const rawItems = entry.data && Array.isArray(entry.data.items) ? entry.data.items : [];
+    const items = rawItems.map((account) => {
+      const name = accountName(account);
+      const eligibility = accountEligibility(account);
+      let activeTasks = 0;
+      for (const task of state.tasks.values()) {
+        if (normalizeKey(task.account) === normalizeKey(name) && (task.status === 'taken' || task.status === 'on_check')) {
+          activeTasks += 1;
+        }
+      }
+      return {
+        ...account,
+        target_account: name,
+        eligible: eligibility.eligible,
+        eligibility_reason: eligibility.reason,
+        state_label: accountStateLabel(account, eligibility),
+        active_tasks: activeTasks,
+        stats: accountStatsView(name),
+      };
+    });
+    return {
+      items,
+      summary: summarizeAccounts(items, entry.data ? entry.data.total : 0),
+      error: entry.error,
+    };
   }
 
   function trimTasks() {
@@ -327,17 +400,35 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
         task.outcome = 'expired';
         task.message = 'انتهت مدة استلام المهمة';
         task.updated_at = t;
+        bumpAccount(task.account, 'expired');
         rememberClosed(task);
       }
     }
   }
 
-  function addTask(order, service, ttlSeconds) {
+  function addTask(order, service, ttlSeconds, accountContext = {}) {
     const orderId = Number(order && order.order_id);
-    const account = order && order.account ? String(order.account) : '';
+    const account = order && order.account ? String(order.account).trim() : '';
     if (!isPositiveInt(orderId) || !account) return 'invalid';
+    const eligibleAccount = accountContext.accountsAvailable
+      ? accountContext.eligibleAccounts && accountContext.eligibleAccounts.get(normalizeKey(account))
+      : null;
+    const eligibility = accountContext.accountsAvailable
+      ? (eligibleAccount ? accountEligibility(eligibleAccount) : { eligible: false, reason: 'account_not_linked' })
+      : { eligible: false, reason: 'accounts_unavailable' };
+    if (!eligibility.eligible) {
+      bumpAccount(account, 'rejected');
+      pushEvent('task_rejected', `رُفضت المهمة #${orderId} للحساب ${account}: الحساب غير مربوط أو غير مفعّل في PR.SOCIAL (${eligibility.reason})`, {
+        order_id: orderId,
+        account,
+        service_id: service ? Number(service.service_id) : null,
+        reason: eligibility.reason,
+      });
+      return 'rejected';
+    }
     const verdict = validateOrderTarget(service, order);
     if (!verdict.ok) {
+      bumpAccount(account, 'rejected');
       const reasonText = verdict.reason === 'like_order_not_post_url'
         ? `رابط المهمة ليس رابط منشور إنستغرام (النوع المكتشف: ${verdict.url_kind}) ولا يمكن اعتبارها مهمة Like`
         : 'بيانات المهمة لا تطابق الخدمة المطلوبة';
@@ -354,9 +445,10 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     const existing = state.tasks.get(key);
     if (existing && (existing.status === 'taken' || existing.status === 'on_check')) return 'active';
     if (existing && CLOSED_STATUSES.has(existing.status)) rememberClosed(existing);
-    const closed = state.closedOrders.get(orderId) || (existing && CLOSED_STATUSES.has(existing.status) ? { status: existing.status, outcome: existing.outcome, account } : null);
+    const closed = state.closedOrders.get(orderId);
     if (closed) {
       state.stats.tasksDuplicate += 1;
+      bumpAccount(account, 'duplicates');
       pushEvent('task_duplicate', `أعاد PR.SOCIAL Worker API المهمة القديمة #${orderId} للحساب ${account} (الحالة السابقة: ${closed.status}) — تم تجاهلها ولم تُعرض كمهمة جديدة`, {
         order_id: orderId,
         account,
@@ -388,6 +480,8 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     };
     state.tasks.set(key, task);
     state.stats.tasksTaken += 1;
+    bumpAccount(account, 'taken');
+    accountStat(account).last_task_at = takenAt;
     if (task.service_id) {
       state.stats.byService[task.service_id] = (state.stats.byService[task.service_id] || 0) + 1;
     }
@@ -405,6 +499,10 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     return {
       order_id: task.order_id,
       account: task.account,
+      target_account: task.account,
+      target_account_label: `@${task.account}`,
+      task_type: taskTypeOf(task.action),
+      action_label: actionLabelOf(task.action),
       url: task.url,
       reward: roundMoney(task.reward),
       service_id: task.service_id,
