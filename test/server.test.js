@@ -461,7 +461,9 @@ test('all linked active accounts are managed independently and wrong-account or 
     const accountsAfterPoll = Object.fromEntries(polled.json.status.accounts.items.map((a) => [a.target_account, a]));
     assert.equal(accountsAfterPoll.delaro4444.stats.taken, 1);
     assert.equal(accountsAfterPoll.second_acc.stats.taken, 1);
-    assert.equal(accountsAfterPoll.unknown_acc.stats.rejected, 1);
+    assert.equal(accountsAfterPoll.unknown_acc, undefined, 'unlinked account must not appear as a usable account');
+    const rejectedEvent = polled.json.status.events.find((e) => e.kind === 'task_rejected' && e.account === 'unknown_acc');
+    assert.ok(rejectedEvent, 'unlinked account rejection must be logged');
 
     const reportsBefore = ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length;
     const wrong = await ctx.call(`/api/tasks/700001/${encodeURIComponent('second_acc')}/report`, {
