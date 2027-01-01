@@ -36,7 +36,7 @@ function createFakeUpstream() {
     if (path === '/api/v1/services') {
       return respond({
         ok: true,
-        services: [
+        services: upstream.services || [
           { service_id: 2, name: 'Instagram متابعين', platform: 'instagram', action: 'follow', reward: 0.25, available: 12, delay: 3 },
           { service_id: 12, name: 'TikTok إعجابات', platform: 'tiktok', action: 'like', reward: 0.1, available: 40, delay: 5 },
           { service_id: 13, name: 'Instagram إعجابات', platform: 'instagram', action: 'like', reward: 0.2, available: 25, delay: 4 },
@@ -44,11 +44,8 @@ function createFakeUpstream() {
       });
     }
     if (path === '/api/v1/accounts' && method === 'GET') {
-      return respond({
-        ok: true,
-        total: 1,
-        accounts: [{ username: 'delaro4444', platform: 'instagram', status: 'active', check_status: 'passed' }],
-      });
+      const accounts = upstream.accounts || [{ username: 'delaro4444', platform: 'instagram', status: 'active', check_status: 'passed' }];
+      return respond({ ok: true, total: accounts.length, accounts });
     }
     if (path === '/api/v1/accounts/add' && method === 'POST') {
       return respond({ ok: true, added: body.usernames });
@@ -60,7 +57,8 @@ function createFakeUpstream() {
       return respond({ ok: true, orders: list, ttl: 600, retry_after: 60 });
     }
     if (path === '/api/v1/report' && method === 'POST') {
-      return respond(upstream.reportHandler(body.reports));
+      const report = await upstream.reportHandler(body.reports);
+      return respond(report);
     }
     if (path === '/api/v1/check') {
       return respond({ ok: true, status: 'on_check', order_id: Number(url.searchParams.get('order_id')) });
