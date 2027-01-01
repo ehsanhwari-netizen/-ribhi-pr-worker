@@ -51,6 +51,53 @@ function taskKey(orderId, account) {
   return `${orderId}:${normalizeKey(account)}`;
 }
 
+function accountName(account) {
+  if (!account || typeof account !== 'object') return '';
+  return String(account.username || account.account || account.handle || account.name || account.identity || '').trim();
+}
+
+function accountEligibility(account) {
+  if (!account || typeof account !== 'object') return { eligible: false, reason: 'account_missing' };
+  if (!accountName(account)) return { eligible: false, reason: 'account_name_missing' };
+  if (account.active === false || account.enabled === false || account.is_active === false || account.deleted === true) {
+    return { eligible: false, reason: 'account_inactive' };
+  }
+  const status = normalizeKey(account.status || account.state || 'active');
+  if (!['active', 'approved', 'confirmed', 'enabled', 'linked', 'connected'].includes(status)) {
+    return { eligible: false, reason: `account_${status}` };
+  }
+  const platform = normalizeKey(account.platform || 'instagram');
+  if (platform && platform !== 'instagram') return { eligible: false, reason: 'platform_not_instagram' };
+  return { eligible: true, reason: null };
+}
+
+function accountStateLabel(account, eligibility) {
+  if (!eligibility.eligible) {
+    if (eligibility.reason === 'account_inactive' || eligibility.reason === 'account_disabled') return 'غير مفعّل';
+    if (eligibility.reason === 'account_pending') return 'قيد المراجعة';
+    return 'غير مؤهل';
+  }
+  const check = normalizeKey(account && account.check_status);
+  if (check === 'failed') return 'مفعّل — فحص الحساب فشل';
+  if (check === 'pending') return 'مفعّل — فحص الحساب قيد الانتظار';
+  if (check === 'passed') return 'مفعّل — تم فحص الحساب';
+  return 'مفعّل';
+}
+
+function taskTypeOf(action) {
+  const value = normalizeKey(action);
+  if (value.includes('like')) return 'like';
+  if (value.includes('follow')) return 'follow';
+  return value || 'other';
+}
+
+function actionLabelOf(action) {
+  const type = taskTypeOf(action);
+  if (type === 'like') return 'Like — إعجاب';
+  if (type === 'follow') return 'Follow — متابعة';
+  return action || 'غير محدد';
+}
+
 function isPositiveInt(value) {
   return Number.isInteger(value) && value > 0;
 }
