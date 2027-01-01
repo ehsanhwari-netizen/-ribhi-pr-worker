@@ -516,3 +516,48 @@ test('all linked active accounts are managed independently and wrong-account or 
     await ctx.close();
   }
 });
+
+test('report and check require explicit execution confirmation and account limits are exposed', async () => {
+  const ctx = await startServer();
+  try {
+    const status = await ctx.call('/api/status');
+    assert.equal(status.status, 200);
+    const account = status.json.accounts.items.find((a) => a.username === 'delaro4444');
+    assert.ok(account.limits, 'account limits must be attached to each account');
+    assert.equal(account.limits.like.hour.used, 3);
+    assert.equal(status.json.accounts.limits_summary.limited, false);
+
+    const limits = await ctx.call('/api/accounts/limits');
+    assert.equal(limits.status, 200);
+    assert.equal(limits.json.accounts[0].username, 'delaro4444');
+    assert.equal(limits.json.accounts[0].follow.wait, 15);
+
+    await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    ctx.upstream.nextOrders = [
+      { order_id: 880001, account: 'delaro4444', url: 'https://www.instagram.com/p/confirm/', reward: 0.2 },
+    ];
+    const poll = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(poll.json.result.issued, 1);
+
+    const reportsBefore = ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length;
+    const noConfirm = await ctx.call('/api/tasks/880001/delaro4444/report', { method: 'POST', body: {} });
+    assert.equal(noConfirm.status, 400);
+    assert.equal(noConfirm.json.error, 'execution_confirmation_required');
+    assert.equal(ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length, reportsBefore);
+
+    const wrongAccount = await ctx.call('/api/tasks/880001/delaro4444/check', {
+      method: 'POST', body: { executed: true, account: 'second_acc' },
+    });
+    assert.equal(wrongAccount.status, 409);
+    assert.equal(wrongAccount.json.error, 'wrong_target_account');
+
+    ctx.upstream.reportHandler = () => ({ results: [{ order_id: 880001, ok: true, status: 'on_check' }] });
+    const reported = await ctx.call('/api/tasks/880001/delaro4444/report', {
+      method: 'POST', body: { executed: true, account: 'delaro4444' },
+    });
+    assert.equal(reported.status, 200);
+    assert.equal(reported.json.task.status, 'on_check');
+  } finally {
+    await ctx.close();
+  }
+});
