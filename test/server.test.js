@@ -415,3 +415,88 @@ test('Like service rejects profile URLs and accepts post URLs while Follow stays
     await ctx.close();
   }
 });
+
+test('all linked active accounts are managed independently and wrong-account or concurrent actions are blocked', async () => {
+  const ctx = await startServer();
+  try {
+    ctx.upstream.services = [
+      { service_id: 1, name: 'Instagram متابعين', platform: 'instagram', action: 'follow', reward: 0.25, available: 10, delay: 3 },
+      { service_id: 2, name: 'Instagram إعجابات', platform: 'instagram', action: 'like', reward: 0.2, available: 10, delay: 3 },
+    ];
+    ctx.upstream.accounts = [
+      { username: 'delaro4444', platform: 'instagram', status: 'active', check_status: 'passed' },
+      { username: 'second_acc', platform: 'instagram', status: 'active', check_status: 'passed' },
+      { username: 'paused_acc', platform: 'instagram', status: 'inactive', check_status: 'pending' },
+    ];
+    ctx.upstream.ordersByService = {
+      1: [{ order_id: 700001, account: 'delaro4444', url: 'https://www.instagram.com/someone/', reward: 0.25 }],
+      2: [
+        { order_id: 700002, account: 'second_acc', url: 'https://www.instagram.com/p/postabc/', reward: 0.2 },
+        { order_id: 700003, account: 'unknown_acc', url: 'https://www.instagram.com/p/postxyz/', reward: 0.2 },
+      ],
+    };
+
+    const started = await ctx.call('/api/worker/start', { method: 'POST', body: { service_ids: [1, 2] } });
+    assert.equal(started.status, 200);
+    assert.equal(started.json.status.accounts.summary.total, 3);
+    assert.equal(started.json.status.accounts.summary.eligible, 2);
+    const byName = Object.fromEntries(started.json.status.accounts.items.map((a) => [a.target_account, a]));
+    assert.equal(byName.delaro4444.eligible, true);
+    assert.equal(byName.second_acc.eligible, true);
+    assert.equal(byName.paused_acc.eligible, false);
+
+    const polled = await ctx.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(polled.status, 200);
+    assert.equal(polled.json.result.issued, 2);
+    assert.equal(polled.json.result.rejected, 1);
+    const active = polled.json.status.tasks.active;
+    const followTask = active.find((t) => t.order_id === 700001);
+    const likeTask = active.find((t) => t.order_id === 700002);
+    assert.ok(followTask && likeTask);
+    assert.equal(followTask.target_account, 'delaro4444');
+    assert.equal(followTask.task_type, 'follow');
+    assert.equal(likeTask.target_account, 'second_acc');
+    assert.equal(likeTask.task_type, 'like');
+    assert.ok(!active.some((t) => t.account === 'unknown_acc'));
+    const accountsAfterPoll = Object.fromEntries(polled.json.status.accounts.items.map((a) => [a.target_account, a]));
+    assert.equal(accountsAfterPoll.delaro4444.stats.taken, 1);
+    assert.equal(accountsAfterPoll.second_acc.stats.taken, 1);
+    assert.equal(accountsAfterPoll.unknown_acc.stats.rejected, 1);
+
+    const reportsBefore = ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length;
+    const wrong = await ctx.call(`/api/tasks/700001/${encodeURIComponent('second_acc')}/report`, {
+      method: 'POST', body: { completed: true, account: 'second_acc' },
+    });
+    assert.equal(wrong.status, 409);
+    assert.equal(wrong.json.error, 'wrong_target_account');
+    assert.equal(ctx.upstream.calls.filter((c) => c.path === '/api/v1/report').length, reportsBefore);
+
+    let releaseReport;
+    const reportGate = new Promise((resolve) => { releaseReport = resolve; });
+    ctx.upstream.reportHandler = async () => {
+      await reportGate;
+      return { results: [{ order_id: 700001, ok: true, status: 'on_check' }] };
+    };
+    const first = ctx.call(`/api/tasks/700001/${encodeURIComponent('delaro4444')}/report`, {
+      method: 'POST', body: { completed: true, account: 'delaro4444' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const busy = await ctx.call(`/api/tasks/700001/${encodeURIComponent('delaro4444')}/report`, {
+      method: 'POST', body: { completed: true, account: 'delaro4444' },
+    });
+    releaseReport();
+    const done = await first;
+    assert.equal(busy.status, 409);
+    assert.equal(busy.json.error, 'task_busy');
+    assert.equal(done.status, 200);
+    const statusAfter = await ctx.call('/api/status');
+    const accStats = Object.fromEntries(statusAfter.json.accounts.items.map((a) => [a.target_account, a]));
+    assert.equal(accStats.delaro4444.stats.on_check, 1);
+    assert.equal(accStats.delaro4444.stats.earned_pending, 0.25);
+    assert.equal(accStats.second_acc.stats.on_check, 0);
+    assert.equal(accStats.second_acc.stats.earned_pending, 0);
+    for (const line of ctx.errors) assert.ok(!line.includes(API_TOKEN));
+  } finally {
+    await ctx.close();
+  }
+});
