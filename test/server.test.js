@@ -96,6 +96,7 @@ async function startServer(options = {}) {
     defaultServiceIds: [],
     orderBatchSize: 200,
     requestTimeoutMs: 5000,
+    ledgerFile: options.ledgerFile,
   };
   const client = createClient({ apiBase: 'https://api.pr.social/api/v1', apiToken: API_TOKEN, fetchImpl: upstream.fetchImpl, timeoutMs: 5000 });
   const handler = createApp({ config, client, logger, now: options.now });
@@ -559,5 +560,43 @@ test('report and check require explicit execution confirmation and account limit
     assert.equal(reported.json.task.status, 'on_check');
   } finally {
     await ctx.close();
+  }
+});
+
+
+test('closed-order ledger survives a server restart (no old task re-issued as new)', async () => {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ledgerFile = path.join(os.tmpdir(), `ribhi-ledger-${process.pid}-${Date.now()}.json`);
+
+  const first = await startServer({ ledgerFile });
+  try {
+    await first.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    first.upstream.nextOrders = [
+      { order_id: 6601, account: 'delaro4444', url: 'https://www.instagram.com/p/ledger-a/', reward: 0.2 },
+    ];
+    await first.call('/api/worker/poll', { method: 'POST', body: {} });
+    const ignored = await first.call('/api/tasks/6601/delaro4444/ignore', { method: 'POST', body: {} });
+    assert.equal(ignored.json.task.status, 'ignored');
+  } finally {
+    await first.close();
+  }
+
+  const onDisk = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  assert.ok(onDisk['6601'], 'ledger file must contain the closed order');
+
+  const second = await startServer({ ledgerFile });
+  try {
+    await second.call('/api/worker/start', { method: 'POST', body: { service_ids: [2] } });
+    second.upstream.nextOrders = [
+      { order_id: 6601, account: 'delaro4444', url: 'https://www.instagram.com/p/ledger-a/', reward: 0.2 },
+    ];
+    const poll = await second.call('/api/worker/poll', { method: 'POST', body: {} });
+    assert.equal(poll.json.result.issued, 0, 'order closed before restart must not be issued again');
+    assert.equal(poll.json.result.duplicates, 1);
+  } finally {
+    await second.close();
+    try { fs.unlinkSync(ledgerFile); } catch { /* ignore */ }
   }
 });

@@ -152,6 +152,41 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     MAX_ORDER_BATCH_SIZE,
     Math.max(1, Number(config.orderBatchSize) || MAX_ORDER_BATCH_SIZE),
   );
+
+  // Persistent ledger file: survives process restarts. Every order id that reached a
+  // terminal state (ignored / expired / reported / failed) is stored here so that a
+  // task the PR.SOCIAL API keeps returning is never shown or processed as new again.
+  // When no ledger path is configured (tests), the ledger stays in-memory only.
+  const LEDGER_FILE = config.ledgerFile || process.env.RIBHI_LEDGER_FILE || '';
+
+  function readLedger() {
+    if (!LEDGER_FILE) return {};
+    try {
+      const raw = fs.readFileSync(LEDGER_FILE, 'utf8');
+      const data = JSON.parse(raw);
+      if (data && typeof data === 'object') return data;
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        if (logger && typeof logger.warn === 'function') logger.warn('ledger_read_failed', err.code || 'error');
+      }
+    }
+    return {};
+  }
+
+  function writeLedger(ledger) {
+    if (!LEDGER_FILE) return;
+    try {
+      fs.mkdirSync(path.dirname(LEDGER_FILE), { recursive: true });
+      const tmp = `${LEDGER_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(ledger));
+      fs.renameSync(tmp, LEDGER_FILE);
+    } catch (err) {
+      if (logger && typeof logger.warn === 'function') logger.warn('ledger_write_failed', err.code || 'error');
+    }
+  }
+
+  const initialLedger = readLedger();
+
   const state = {
     running: false,
     selectedServices: [],
@@ -165,7 +200,8 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
     // Permanent ledger of order IDs that reached a terminal state (ignored,
     // expired, reported, failed). It is never trimmed with state.tasks so a
     // task the API keeps returning can never be shown or processed as new.
-    closedOrders: new Map(),
+    // Seeded from LEDGER_FILE so it survives a server restart.
+    closedOrders: new Map(Object.entries(initialLedger).map(([id, v]) => [Number(id), v])),
     accountStats: new Map(),
     events: [],
     stats: {
@@ -447,6 +483,10 @@ function createApp({ config, client, now = () => Date.now(), logger = console })
       outcome: task.outcome,
       recorded_at: now(),
     });
+    // Persist immediately so a restart cannot re-open an already closed order.
+    const out = {};
+    for (const [id, entry] of state.closedOrders.entries()) out[id] = entry;
+    writeLedger(out);
   }
 
   function expireTasks() {

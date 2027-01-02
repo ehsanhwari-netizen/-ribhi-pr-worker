@@ -28,6 +28,8 @@ const config = {
   // Official getOrders accepts up to 200 orders per service request.
   orderBatchSize: Math.min(200, parsePositiveInt(process.env.RIBHI_ORDER_BATCH_SIZE, 200)),
   requestTimeoutMs: parsePositiveInt(process.env.RIBHI_UPSTREAM_TIMEOUT_MS, 20000),
+  // Where the closed-order ledger is persisted across restarts.
+  ledgerFile: process.env.RIBHI_LEDGER_FILE || '',
 };
 
 module.exports = { config, OFFICIAL_API_BASE };
